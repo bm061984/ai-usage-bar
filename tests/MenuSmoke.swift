@@ -10,18 +10,10 @@ struct MenuSmoke {
         let (menu, delegate) = menuSmokeFixture(storage: storage)
         defer { withExtendedLifetime(delegate) {} }
         let root = menu.items.filter { !$0.isSeparatorItem }
-        precondition(root.count == 5)
-        let details = root[1].submenu!
-        let settings = root[3].submenu!
-        func labels(_ view: NSView) -> [String] {
-            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
-        }
-        let overview = labels(root[0].view!)
-        let full = labels(details.items[0].view!)
-        precondition(overview.contains("65%") && overview.contains("Available until reset: 35%"))
-        precondition(!overview.contains(where: { $0.hasPrefix("Resets:") || $0.contains("banked") }))
-        precondition(full.contains(where: { $0.hasPrefix("Resets:") }))
-        precondition(full.contains("Manual resets banked: 1"))
+        guard root.count == 4 else { print("Unexpected extra items in the quota menu"); exit(1) }
+        let settings = root[2].submenu!
+        precondition(labels(root[0].view!) == ["Codex", "Weekly quota left: — · Resets: —",
+                                               "Can still spend today: — of weekly quota", "Daily budget left: —", "Manual resets banked: 1"])
         precondition(settings.items.contains(where: { $0.title == "Launch at Login" }))
         precondition(settings.items.contains(where: { $0.title == "Subscriptions" }))
         guard let display = settings.item(withTitle: "Menu bar display")?.submenu else {
@@ -37,10 +29,14 @@ struct MenuSmoke {
         let provider = menu.item(withTitle: "Настройки")!.submenu!.item(withTitle: "Codex")!
         precondition(NSApp.sendAction(provider.action!, to: provider.target, from: provider))
         precondition(!storage.bool(forKey: "provider.codex"))
-        precondition(menu.item(withTitle: "Codex — подробнее") == nil)
+        precondition(menu.items.allSatisfy { $0.view == nil })
         checkBadgeModes(storage: storage)
         checkBadgePalettes()
         print("Menu smoke passed")
+    }
+
+    private static func labels(_ view: NSView) -> [String] {
+        (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
     }
 
     @MainActor private static func checkBadgeModes(storage: UserDefaults) {
@@ -56,6 +52,24 @@ struct MenuSmoke {
         }
         show(-600, 20)
         expect("Weekly quota used: 20%") // Not the more heavily used five-hour window.
+        let beforeWork = labels(menu.items[0].view!)
+        precondition(beforeWork.count == 5 && beforeWork[1].hasPrefix("Weekly quota left: 80% · Resets: "))
+        precondition(beforeWork[2...].elementsEqual(["Can still spend today: 16% of weekly quota", "Daily budget left: 100%", "Manual resets banked: —"]))
+        if let path = ProcessInfo.processInfo.environment["AI_USAGE_BAR_CARD_PREVIEW"] {
+            let card = menu.items[0].view!
+            let bitmap = card.bitmapImageRepForCachingDisplay(in: card.bounds)!
+            card.cacheDisplay(in: card.bounds, to: bitmap)
+            let image = NSImage(size: card.bounds.size)
+            image.addRepresentation(bitmap)
+            let preview = NSImage(size: card.bounds.size, flipped: false) { rect in
+                NSColor.windowBackgroundColor.setFill()
+                rect.fill()
+                image.draw(in: rect)
+                return true
+            }
+            let png = NSBitmapImageRep(data: preview.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+            try! png.write(to: URL(fileURLWithPath: path))
+        }
         select(display().item(withTitle: "Daily only")!)
         precondition(MenuPreferences(storage: storage).badgeMode == .daily)
         expect("Daily budget left: 100%") // Before the workday, a fresh reading can establish that today's plan is positive.
@@ -65,10 +79,12 @@ struct MenuSmoke {
         expect("Daily budget left: 100%")
         show(15, 24)
         expect("Daily budget left: 75%")
+        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 12% of weekly quota", "Daily budget left: 75%"]))
         show(30, 36)
         expect("Daily budget left: 0%")
         show(45, 40)
         expect("Daily budget left: -25%")
+        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 0% of weekly quota", "Daily budget left: -25%"]))
         expect("Daily budget exceeded")
         select(display().item(withTitle: "Alternate daily and weekly")!)
         let interval = display().item(withTitle: "Switch every 5 min")!.submenu!

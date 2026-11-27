@@ -274,7 +274,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var mark: String? = nil
         var quota: BadgeQuota = .weekly
         var work: WorkSignal = .none
-        var window: Reading.Window? = nil
     }
 
     private func badge(_ provider: Provider, quota: BadgeQuota, now: TimeInterval) -> Badge {
@@ -296,20 +295,27 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.max() ?? .none
         var number = "—"
         if let weekly = windows.first(where: \.isWeekly) {
+            let weeklyStale = readingIsStale(provider, reading: reading, now: now)
+                || (weekly.reset(measuredAt: reading.measuredAt) ?? .infinity) <= now
             if quota == .weekly {
-                number = "\(isStale ? "~" : "")\(Int(weekly.used.rounded()))%"
-            } else if !isStale, let remaining = dailyBadgeRemaining(provider, window: weekly, reading: reading, now: now) {
-                let rounded = remaining.rounded()
-                number = remaining < 0 && rounded == 0 ? "−<1%"
-                    : "\(rounded.formatted(.number.locale(language.locale).grouping(.never).precision(.fractionLength(0))))%"
+                number = "\(weeklyStale ? "~" : "")\(Int(weekly.used.rounded()))%"
+            } else if !weeklyStale, let remaining = dailyAllowance(provider, window: weekly, reading: reading, now: now)?.normalized {
+                number = dailyPercent(remaining)
             }
         }
-        return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, work: work, window: chosen.window)
+        return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, work: work)
     }
 
-    private func dailyBadgeRemaining(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> Double? {
+    private func dailyPercent(_ remaining: Double) -> String {
+        let rounded = remaining.rounded()
+        return remaining < 0 && rounded == 0 ? "−<1%"
+            : "\(rounded.formatted(.number.locale(language.locale).grouping(.never).precision(.fractionLength(0))))%"
+    }
+
+    private func dailyAllowance(_ provider: Provider, window: Reading.Window, reading: Reading,
+                                now: TimeInterval) -> (spendable: Double, normalized: Double?)? {
         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
-            return progress.dayRemainingPercent
+            return (progress.dayRemaining, progress.dayRemainingPercent)
         }
         // A fresh pre-work reading can show an unstarted plan, but must not seed the workday ledger.
         let schedule = preferences.workSchedule
@@ -319,8 +325,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let workStart = schedule.start(on: today, calendar: calendar), sample.at < workStart else { return nil }
         let dayStart = max(calendar.startOfDay(for: today).timeIntervalSince1970, sample.reset - sample.duration)
         guard let plan = schedule.budgetToday(used: sample.used, reset: sample.reset, duration: sample.duration,
-                                              from: dayStart, weekendFraction: weekendFraction, calendar: calendar), plan > 0 else { return nil }
-        return 100
+                                              from: dayStart, weekendFraction: weekendFraction, calendar: calendar) else { return nil }
+        return (plan, plan > 0 ? 100 : nil)
     }
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
@@ -373,8 +379,12 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func stale(_ provider: Provider, now: TimeInterval) -> Bool {
         guard let reading = successes[provider] else { return false }
-        return errors[provider] != nil || (reading.measuredAt.map { now - $0 > 20 * 60 } ?? true)
+        return readingIsStale(provider, reading: reading, now: now)
             || reading.windows?.contains(where: { ($0.reset(measuredAt: reading.measuredAt) ?? .infinity) <= now }) == true
+    }
+
+    private func readingIsStale(_ provider: Provider, reading: Reading, now: TimeInterval) -> Bool {
+        errors[provider] != nil || (reading.measuredAt.map { now - $0 > 20 * 60 } ?? true)
     }
 
     private func update() {
@@ -394,11 +404,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !trackingMenu else { return }
         menu.removeAllItems()
         if selected.isEmpty { info(t("Choose subscriptions in Settings", "Выберите подписки в настройках"), in: menu) }
-        for (provider, badge) in zip(selected, badges) {
-            addCard(overview(provider, badge: badge, now: now), to: menu)
-            let details = NSMenu()
-            addCard(providerDetails(provider, now: now), to: details)
-            addSubmenu(t("\(provider.name) details", "\(provider.name) — подробнее"), details, to: menu)
+        for provider in selected {
+            addCard(overview(provider, now: now), to: menu)
         }
         menu.addItem(.separator())
         action(t("Refresh", "Обновить"), selector: #selector(refreshAction), shortcut: "r").isEnabled = !selected.isEmpty
@@ -419,91 +426,31 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         destination.addItem(item)
     }
 
-    private func overview(_ provider: Provider, badge: Badge, now: TimeInterval) -> MenuUsageCard {
+    private func overview(_ provider: Provider, now: TimeInterval) -> MenuUsageCard {
         let card = MenuUsageCard()
-        if let window = badge.window, let reading = successes[provider] {
-            let name = "\(provider.name) · \(language.window(kind: window.kind, minutes: window.durationMins))"
-            let fresh = !stale(provider, now: now)
-            card.addWindow(name, percent: fresh ? percent(window.used) : "~\(percent(window.used))", used: window.used, pace: badge.pace)
-            if fresh {
-                if let weekly = reading.windows?.first(where: \.isWeekly) {
-                    let left = percent(100 - weekly.used)
-                    card.addText(t("Weekly quota left: \(left)", "Недельный лимит: осталось \(left)"), prominent: true)
+        card.addText(provider.name, prominent: true)
+        var weeklyLeft = "—", reset = "—", spendable = "—", dailyLeft = "—", resets = "—"
+        if let reading = successes[provider], !readingIsStale(provider, reading: reading, now: now) {
+            if let weekly = reading.windows?.first(where: \.isWeekly) {
+                let date = weekly.reset(measuredAt: reading.measuredAt)
+                if date.map({ $0 > now }) ?? true {
+                    weeklyLeft = allowancePercent(100 - weekly.used)
+                    if let date { reset = formatDate(date) }
+                    if let daily = dailyAllowance(provider, window: weekly, reading: reading, now: now) {
+                        spendable = allowancePercent(daily.spendable)
+                        if let normalized = daily.normalized { dailyLeft = dailyPercent(normalized) }
+                    }
                 }
-                let allowances = (reading.windows ?? []).compactMap { entry in
-                    todayRemaining(provider, window: entry, reading: reading, now: now).map { (value: $0, weekly: entry.isWeekly) }
-                }
-                if let allowance = allowances.min(by: { $0.value < $1.value }) {
-                    card.addText(language.todayPlanLeft(allowancePercent(allowance.value), weekly: allowance.weekly))
-                } else if let reset = window.reset(measuredAt: reading.measuredAt), reset > now,
-                          let duration = window.duration, !Pace.usesDailyBudget(duration) {
-                    let value = percent(100 - window.used)
-                    card.addText(t("Available until reset: \(value)", "Доступно до сброса: \(value)"))
-                }
-            } else {
-                card.addText(t("Stale data", "Устаревшие данные"))
             }
-            if let label = workLabel(badge.work) {
-                card.addText(label, tint: badge.work == .dailyExceeded ? .systemRed : .systemBlue)
-            } else if badge.pace == .risk || badge.pace == .close {
-                card.addText(language.forecast(badge.pace))
+            if let credits = reading.resetCredits {
+                resets = String(max(0, credits.availableCount - credits.deadlines.filter { $0 <= now }.count))
             }
-        } else {
-            card.addText(provider.name, prominent: true)
-            card.addText(pending.contains(provider) ? t("Refreshing…", "Обновляется…") : t("No usage data", "Нет данных о расходе"))
         }
+        card.addText(t("Weekly quota left: \(weeklyLeft) · Resets: \(reset)", "Недельный лимит: осталось \(weeklyLeft) · Сброс: \(reset)"))
+        card.addText(t("Can still spend today: \(spendable) of weekly quota", "Сегодня можно потратить ещё: \(spendable) недельного лимита"))
+        card.addText(t("Daily budget left: \(dailyLeft)", "Остаток дневной нормы: \(dailyLeft)"))
+        card.addText(t("Manual resets banked: \(resets)", "Ручных сбросов в запасе: \(resets)"))
         return card
-    }
-
-    private func providerDetails(_ provider: Provider, now: TimeInterval) -> MenuUsageCard {
-            let card = MenuUsageCard()
-            card.addText(t("\(provider.name) — usage", "\(provider.name) — расход"), prominent: true)
-            if let reading = successes[provider] {
-                let isStale = stale(provider, now: now)
-                for window in reading.windows ?? [] {
-                    let timestamp = window.reset(measuredAt: reading.measuredAt)
-                    let pace: Pace = isStale ? .unknown
-                        : window.pace(measuredAt: reading.measuredAt, now: now, weekendFraction: weekendFraction)
-                    card.addWindow(language.window(kind: window.kind, minutes: window.durationMins),
-                                   percent: percent(window.used), used: window.used, pace: pace)
-                    if let timestamp {
-                        let reset = formatDate(timestamp)
-                        card.addText(t("Resets: \(reset)", "Сброс: \(reset)"))
-                    }
-                    if !isStale, let timestamp, timestamp > now {
-                        if let progress = workProgress(provider, window: window, reading: reading, now: now) {
-                            addWorkProgress(progress, to: card, weekly: window.isWeekly)
-                        } else if let today = todayRemaining(provider, window: window, reading: reading, now: now) {
-                            card.addText(language.todayPlanLeft(allowancePercent(today), weekly: window.isWeekly), prominent: true)
-                        } else if let duration = window.duration, duration < 7 * 86_400 {
-                            let value = percent(100 - window.used)
-                            card.addText(t("Available until reset: \(value)", "Доступно до сброса: \(value)"), prominent: true)
-                        }
-                        let left = DateComponentsFormatter()
-                        var calendar = Calendar.current
-                        calendar.locale = language.locale
-                        left.calendar = calendar
-                        left.allowedUnits = [.day, .hour, .minute]
-                        left.unitsStyle = .abbreviated
-                        left.maximumUnitCount = 2
-                        let remaining = timestamp - now < 60 ? t("<1 min", "<1 мин") : (left.string(from: timestamp - now) ?? "—")
-                        card.addText(t("Time left: \(remaining)", "До сброса: \(remaining)"))
-                    }
-                    card.addText(language.forecast(pace), prominent: pace == .risk || pace == .close)
-                }
-                if let measured = reading.measuredAt {
-                    let date = formatDate(measured)
-                    card.addText(isStale ? t("Stale data: \(date)", "Старые данные: \(date)") : t("Updated: \(date)", "Замер: \(date)"), subdued: !isStale)
-                }
-            }
-            if provider == .codex, let reading = successes[provider] {
-                addCodexReset(to: card, reading: reading, now: now, isStale: stale(provider, now: now))
-            } else if provider == .grok, successes[provider] != nil {
-                card.addText(t("Manual reset: not reported by Grok", "Ручной сброс: Grok не сообщает"), subdued: true)
-            }
-            if pending.contains(provider) { card.addText(t("Refreshing…", "Обновляется…")) }
-            if let error = errors[provider] { card.addText(language.failure(error, provider: provider.rawValue)) }
-            return card
     }
 
     private func settingsMenu() -> NSMenu {
@@ -582,34 +529,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return settings
     }
 
-    private func addCodexReset(to card: MenuUsageCard, reading: Reading, now: TimeInterval, isStale: Bool) {
-        guard !isStale, let credits = reading.resetCredits else {
-            card.addText(t("Manual reset: no current data", "Ручной сброс: нет актуальных данных"), subdued: true)
-            return
-        }
-        let activeDeadlines = credits.deadlines.filter { $0 > now }
-        let count = credits.availableCount - (credits.deadlines.count - activeDeadlines.count)
-        guard count > 0 else {
-            card.addText(t("Manual reset: none banked", "Ручной сброс: нет в запасе"))
-            return
-        }
-        card.addText(t("Manual resets banked: \(count)", "Ручных сбросов в запасе: \(count)"), prominent: true)
-        if let next = activeDeadlines.first {
-            let date = formatDate(next)
-            card.addText(t("Next known expiry: \(date)", "Ближайший известный срок: \(date)"))
-        } else if credits.noExpiryCount > 0 {
-            card.addText(t("Expiry: none for reported resets", "Срок: без ограничения для сбросов с деталями"))
-        }
-        if count > activeDeadlines.count + credits.noExpiryCount {
-            card.addText(t("Not all expiry dates were reported", "Не все сроки действия переданы"), subdued: true)
-        }
-        if let windows = reading.windows, !windows.isEmpty, windows.allSatisfy({ $0.used <= 20 }) {
-            card.addText(t("Not yet usable: usage is at most 20%", "Пока нельзя применить: расход не выше 20%"), subdued: true)
-        } else {
-            card.addText(t("To use: over 20% spent in a covered window", "Для применения: расход >20% в покрываемом окне"), subdued: true)
-        }
-    }
-
     private func hour(_ value: Int) -> String { String(format: "%02d:00", value) }
 
     private func workPicker(_ name: String, options: [Int], current: Int, selector: Selector,
@@ -635,36 +554,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func todayRemaining(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> Double? {
-        workProgress(provider, window: window, reading: reading, now: now)?.dayRemaining
-            ?? preferences.workSchedule.budgetToday(used: window.used, reset: window.reset(measuredAt: reading.measuredAt),
-                                                    duration: window.duration, from: now, weekendFraction: weekendFraction)
-    }
-
     private func allowancePercent(_ value: Double) -> String {
         value > 0 && value < 0.1 ? "<\(percent(0.1))" : percent(value)
-    }
-
-    private func addWorkProgress(_ progress: WorkProgress, to card: MenuUsageCard, weekly: Bool) {
-        let used = percent(progress.dayUsed)
-        let limit = percent(progress.dayLimit)
-        let since = formatTime(progress.baselineAt)
-        card.addText(language.todayPlanLeft(allowancePercent(progress.dayRemaining), weekly: weekly), prominent: true)
-        card.addText(language.todayPlanBudget(limit, weekly: weekly))
-        card.addText(language.todayPlanUsage(used, since: since))
-        if let segment = progress.segment {
-            let end = formatTime(segment.end)
-            let range = "\(segment.index)/\(WorkSchedule.segmentCount)"
-            let values = "\(percent(segment.used)) / \(percent(segment.limit))"
-            card.addText(t("Block \(range) until \(end): \(values)", "Отрезок \(range) до \(end): \(values)"))
-        }
-        if let label = workLabel(progress.signal) {
-            card.addText(label, prominent: true, tint: progress.signal == .dailyExceeded ? .systemRed : .systemBlue)
-        }
-    }
-
-    private func formatTime(_ timestamp: TimeInterval) -> String {
-        Date(timeIntervalSince1970: timestamp).formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: language.locale))
     }
 
     private func formatDate(_ timestamp: TimeInterval) -> String {

@@ -68,6 +68,10 @@ struct WorkdaySmoke {
                                            from: next.at, weekendFraction: 0.3, calendar: calendar) == 93)
         precondition(schedule.budgetToday(used: 7, reset: earlyReset, duration: 7 * 86_400,
                                            from: friday + 11 * 3600, weekendFraction: 0.3, calendar: calendar) == 0)
+        let saturdayBeforeWork = saturday - 8 * 3600
+        let saturdayAllowance = schedule.budgetToday(used: 10, reset: earlyReset, duration: 7 * 86_400,
+                                                     from: saturdayBeforeWork, weekendFraction: 0.3, calendar: calendar)!
+        precondition(abs(saturdayAllowance - 7.5) < 0.0001)
         print("Workday smoke passed")
     }
 }

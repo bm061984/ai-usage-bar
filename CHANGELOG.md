@@ -5,6 +5,7 @@
 - Tray badges can show signed daily budget remaining, weekly quota used, or alternate between them on a configurable interval. The overview, quota forecasts and budget warnings remain independent of the badge display mode.
 - Daily and weekly badges use distinct palettes, with green shades for normal forecasts in both modes.
 - Show an unstarted daily allowance as 100% before work when fresh quota data confirms a positive plan.
+- Reduce the menu to weekly quota left and reset time, today's spendable weekly share, daily budget left, and banked resets.
 
 ## 0.3.0
 
