@@ -1,0 +1,54 @@
+import Foundation
+
+@main
+struct WorkdaySmoke {
+    static func main() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23))!
+        let start = midnight.addingTimeInterval(9 * 3600).timeIntervalSince1970
+        let schedule = WorkSchedule(startHour: 9, hours: 10)
+        let reset = midnight.timeIntervalSince1970 + 7 * 86_400
+        var ledger = WorkLedger()
+        func delta(_ hours: Double) -> TimeInterval { hours * 3600 }
+        func sample(_ hours: Double, used: Double, resetAt: TimeInterval? = nil) -> WorkProgress? {
+            let now = start + delta(hours)
+            let reading = WorkSample(used: used, at: now, reset: resetAt ?? reset, duration: 7 * 86_400)
+            ledger.observe("codex.primary", sample: reading, schedule: schedule, calendar: calendar)
+            return ledger.progress("codex.primary", sample: reading, now: now, schedule: schedule,
+                                   weekendFraction: 0.3, calendar: calendar)
+        }
+        precondition(sample(-0.1, used: 0) == nil)
+        let opening = sample(0, used: 0)!
+        precondition(opening.segment?.index == 1 && opening.segment?.end == start + delta(2.5))
+        precondition(abs(opening.dayLimit - 100 / 5.6) < 0.0001)
+        precondition(sample(1, used: 4)?.signal == WorkSignal.none)
+        precondition(sample(2, used: 5)?.signal == .segmentAhead)
+        let firstBlock = WorkSample(used: 5, at: start + delta(2), reset: reset, duration: 7 * 86_400)
+        let nextBlockWithoutReading = ledger.progress("codex.primary", sample: firstBlock, now: start + delta(2.5), schedule: schedule,
+                                                      weekendFraction: 0.3, calendar: calendar)
+        precondition(nextBlockWithoutReading?.signal == WorkSignal.none && nextBlockWithoutReading?.segment == nil)
+        ledger = try JSONDecoder().decode(WorkLedger.self, from: JSONEncoder().encode(ledger))
+        precondition(sample(2.5, used: 5)?.segment?.index == 2)
+        precondition(sample(3, used: 10)?.signal == .segmentAhead)
+        precondition(sample(3.5, used: 20)?.signal == .dailyExceeded)
+        let afterWork = sample(11, used: 21)!
+        precondition(afterWork.signal == .dailyExceeded && afterWork.segment == nil)
+        let newReset = start + delta(11.1) + 7 * 86_400
+        precondition(sample(11.1, used: 0, resetAt: newReset)?.dayUsed == 0)
+        precondition(sample(24, used: 2, resetAt: newReset)?.dayUsed == 0)
+        let short = WorkSample(used: 10, at: start, reset: start + 3600, duration: 5 * 3600)
+        ledger.observe("codex.secondary", sample: short, schedule: schedule, calendar: calendar)
+        precondition(ledger.progress("codex.secondary", sample: short, now: start, schedule: schedule,
+                                     weekendFraction: 0.3, calendar: calendar) == nil)
+
+        let saturday = start + 5 * 86_400
+        let weekend = WorkSample(used: 50, at: saturday, reset: reset, duration: 7 * 86_400)
+        ledger.observe("grok.weekly", sample: weekend, schedule: schedule, calendar: calendar)
+        let weekendPlan = ledger.progress("grok.weekly", sample: weekend, now: saturday, schedule: schedule,
+                                          weekendFraction: 0.3, calendar: calendar)!
+        precondition(abs(weekendPlan.dayLimit - 25) < 0.0001)
+        precondition(abs(weekendPlan.segment!.limit - 6.25) < 0.0001)
+        print("Workday smoke passed")
+    }
+}

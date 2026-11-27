@@ -31,24 +31,43 @@ def codex_windows(result):
     if snapshot.get("limitId") not in (None, "codex"):
         return []
     rows = []
-    for key, fallback in (("primary", "Основной"), ("secondary", "Дополнительный")):
+    for key in ("primary", "secondary"):
         window = dictionary(snapshot.get(key))
         used = window.get("usedPercent")
         if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
             continue
         mins = window.get("windowDurationMins")
-        label = fallback
-        if type(mins) is int and mins > 0:
-            if mins % 1440 == 0:
-                label = f"{mins // 1440} дн."
-            elif mins % 60 == 0:
-                label = f"{mins // 60} ч"
-            else:
-                label = f"{mins} мин"
         reset = window.get("resetsAt")
-        rows.append({"label": label, "used": used, "durationMins": mins if type(mins) is int and mins > 0 else None,
+        rows.append({"kind": key, "used": used, "durationMins": mins if type(mins) is int and mins > 0 else None,
                      "resetEpoch": reset if type(reset) is int and 0 < reset < 253402300800 else None})
     return rows
+
+
+def codex_reset_credits(result):
+    summary = dictionary(result.get("rateLimitResetCredits"))
+    count = summary.get("availableCount")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return None
+    deadlines = []
+    no_expiry = 0
+    seen = set()
+    details = summary.get("credits")
+    if isinstance(details, list):
+        for row in details:
+            if len(deadlines) + no_expiry >= count:
+                break
+            credit = dictionary(row)
+            identifier = credit.get("id")
+            if (not isinstance(identifier, str) or identifier in seen or
+                    credit.get("status") != "available" or credit.get("resetType") != "codexRateLimits"):
+                continue
+            seen.add(identifier)
+            expires = credit.get("expiresAt")
+            if expires is None and "expiresAt" in credit:
+                no_expiry += 1
+            elif isinstance(expires, int) and not isinstance(expires, bool) and 0 < expires < 253402300800:
+                deadlines.append(expires)
+    return {"availableCount": count, "deadlines": sorted(deadlines), "noExpiryCount": no_expiry}
 
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -63,7 +82,7 @@ def grok_windows(text):
         return []
     match = matches[-1]
     used = float(match[1])
-    return [{"label": "Неделя", "used": used, "resetText": match[2], "durationMins": 10080}] if used <= 100 else []
+    return [{"kind": "weekly", "used": used, "resetText": match[2], "durationMins": 10080}] if used <= 100 else []
 
 
 def executable(provider):
@@ -72,7 +91,7 @@ def executable(provider):
         str(Path.home() / ".npm-global/bin"), "/opt/homebrew/bin", "/usr/local/bin")))
     found = shutil.which(provider, path=path)
     if not found:
-        raise Unavailable(f"CLI {provider} не найден")
+        raise Unavailable("cli_missing")
     return os.path.abspath(found), {**os.environ, "PATH": path}
 
 
@@ -101,7 +120,7 @@ def codex_limit(binary, env, cwd):
         pending = b""
         try:
             send({"id": 1, "method": "initialize", "params": {
-                "clientInfo": {"name": "ai_usage_bar", "version": "0.1.0"}}})
+                "clientInfo": {"name": "ai_usage_bar", "version": "0.2.0"}}})
             while time.monotonic() < deadline:
                 if not select.select([stdout], [], [], max(0, deadline - time.monotonic()))[0]:
                     break
@@ -121,10 +140,10 @@ def codex_limit(binary, env, cwd):
                         send({"method": "initialized"})
                         send({"id": 2, "method": "account/rateLimits/read"})
                     elif message.get("id") == 2:
-                        return codex_windows(dictionary(message.get("result")))
+                        return dictionary(message.get("result"))
         finally:
             stop(proc)
-    return []
+    return {}
 
 
 TERMINAL_REPLIES = {b"\x1b[6n": b"\x1b[1;1R", b"\x1b[c": b"\x1b[?1;2c", b"\x1b[>c": b"\x1b[>0;95;0c"}
@@ -197,19 +216,22 @@ def grok_limit(binary, env, cwd):
 def main(provider):
     try:
         binary, env = executable(provider)
+        credits = None
         # No client repo, worktree, or project prompt is involved in polling.
         if provider == "codex":
             with tempfile.TemporaryDirectory(prefix="ai-usage-bar-") as cwd:
-                rows = codex_limit(binary, env, cwd)
+                snapshot = codex_limit(binary, env, cwd)
+            rows = codex_windows(snapshot)
+            credits = codex_reset_credits(snapshot)
         else:
             rows = grok_limit(binary, env, Path.home())
-        if not rows:
-            raise Unavailable(f"Нет данных. Проверьте вход: {provider} login")
-        result = {"windows": rows, "measuredAt": time.time()}
+        if not rows and credits is None:
+            raise Unavailable("no_data")
+        result = {"windows": rows, "measuredAt": time.time(), "resetCredits": credits}
     except Unavailable as exc:
-        result = {"error": str(exc)}
+        result = {"errorCode": str(exc)}
     except OSError:
-        result = {"error": f"Не удалось прочитать лимит через {provider} CLI"}
+        result = {"errorCode": "read_failed"}
     print(json.dumps(result, ensure_ascii=True, allow_nan=False))
 
 

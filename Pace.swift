@@ -3,13 +3,18 @@ import Foundation
 enum Pace: Int {
     case unknown, safe, close, risk
 
-    static func estimate(used: Double, reset: TimeInterval?, duration: TimeInterval?, now: TimeInterval) -> Pace {
-        guard (0...100).contains(used), let reset, let duration, duration > 0 else { return .unknown }
-        let left = reset - now
-        guard left > 0, left <= duration + 60 else { return .unknown }
+    static func estimate(used: Double, reset: TimeInterval?, duration: TimeInterval?, now: TimeInterval,
+                         weekendFraction: Double = 1, calendar: Calendar = .current) -> Pace {
+        guard (0...100).contains(used), let reset, let duration, duration.isFinite, duration > 0,
+              (0...1).contains(weekendFraction), reset > now, reset - now <= duration + 60 else { return .unknown }
         if used >= 100 { return .risk }
-        let elapsed = max(0, duration - left)
         if used == 0 { return .safe }
+        let start = min(now, reset - duration)
+        let elapsed = usesDailyBudget(duration)
+            ? weightedDays(from: start, to: now, weekendFraction: weekendFraction, calendar: calendar) : now - start
+        let left = usesDailyBudget(duration)
+            ? weightedDays(from: now, to: reset, weekendFraction: weekendFraction, calendar: calendar) : reset - now
+        if left == 0 { return .safe }
         guard elapsed > 0 else { return .unknown }
         let runway = elapsed * (100 - used) / used
         if runway < left { return .risk }
@@ -17,13 +22,35 @@ enum Pace: Int {
         return .safe
     }
 
-    var description: String {
-        switch self {
-        case .unknown: return "нет прогноза"
-        case .safe: return "по текущему темпу хватит"
-        case .close: return "по текущему темпу впритык"
-        case .risk: return "по текущему темпу может не хватить"
+    static func availableToday(used: Double, reset: TimeInterval?, duration: TimeInterval?, now: TimeInterval,
+                               weekendFraction: Double, calendar: Calendar = .current) -> Double? {
+        guard (0...100).contains(used), (0...1).contains(weekendFraction), let reset, let duration,
+              usesDailyBudget(duration), reset > now, reset - now <= duration + 60,
+              let day = calendar.dateInterval(of: .day, for: Date(timeIntervalSince1970: now)) else { return nil }
+        let left = weightedDays(from: now, to: reset, weekendFraction: weekendFraction, calendar: calendar)
+        guard left > 0 else { return 0 }
+        let today = weightedDays(from: now, to: min(reset, day.end.timeIntervalSince1970),
+                                 weekendFraction: weekendFraction, calendar: calendar)
+        return (100 - used) * min(1, today / left)
+    }
+
+    static func usesDailyBudget(_ duration: TimeInterval) -> Bool {
+        (7 * 86_400...366 * 86_400).contains(duration)
+    }
+
+    private static func weightedDays(from start: TimeInterval, to end: TimeInterval,
+                                     weekendFraction: Double, calendar: Calendar) -> Double {
+        var cursor = Date(timeIntervalSince1970: start)
+        let end = Date(timeIntervalSince1970: end)
+        var sum = 0.0
+        while cursor < end, let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor {
+            let next = min(end, day.end)
+            let weekday = calendar.component(.weekday, from: cursor)
+            let weight = weekday == 1 || weekday == 7 ? weekendFraction : 1
+            sum += weight * next.timeIntervalSince(cursor) / day.duration
+            cursor = next
         }
+        return sum
     }
 }
 

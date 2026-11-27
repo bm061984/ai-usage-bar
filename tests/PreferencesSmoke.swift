@@ -1,0 +1,37 @@
+import Foundation
+
+@main
+struct PreferencesSmoke {
+    static func main() {
+        let domain = "app.aiusagebar.smoke.\(UUID().uuidString)"
+        let storage = UserDefaults(suiteName: domain)!
+        defer { storage.removePersistentDomain(forName: domain) }
+        let preferences = MenuPreferences(storage: storage)
+        precondition(preferences.language(preferred: ["ru-RU"]) == .ru)
+        precondition(preferences.language(preferred: ["de-DE"]) == .en)
+        preferences.choose(.en)
+        precondition(MenuPreferences(storage: storage).language(preferred: ["ru-RU"]) == .en)
+        precondition(InterfaceLanguage.en.window(kind: "primary", minutes: 300) == "5 hr")
+        precondition(InterfaceLanguage.ru.window(kind: "weekly", minutes: 10080) == "Неделя")
+        precondition(InterfaceLanguage.en.window(kind: "secondary", minutes: nil) == "Secondary")
+        precondition(InterfaceLanguage.ru.failure("cli_missing", provider: "codex") == "CLI codex не найден")
+        precondition(InterfaceLanguage.en.forecast(.risk) == "May run out before reset")
+        precondition(preferences.weekendPercent == 30)
+        preferences.chooseWeekendPercent(50)
+        precondition(MenuPreferences(storage: storage).weekendPercent == 50)
+        precondition(preferences.workSchedule == WorkSchedule(startHour: 9, hours: 10))
+        preferences.chooseWorkStart(10)
+        preferences.chooseWorkHours(12)
+        preferences.chooseWorkStart(23)
+        precondition(MenuPreferences(storage: storage).workSchedule == WorkSchedule(startHour: 10, hours: 12))
+
+        precondition(preferences.shouldRegisterAtFirstLaunch(.notRegistered))
+        precondition(!preferences.shouldRegisterAtFirstLaunch(.requiresApproval))
+        precondition(!preferences.shouldRegisterAtFirstLaunch(.enabled))
+        precondition(preferences.shouldRegisterAtFirstLaunch(.notFound))
+        preferences.recordLoginSetup()
+        precondition(!MenuPreferences(storage: storage).shouldRegisterAtFirstLaunch(.notRegistered))
+        precondition(!MenuPreferences(storage: storage).shouldRegisterAtFirstLaunch(.notFound))
+        print("Preferences smoke passed")
+    }
+}

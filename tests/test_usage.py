@@ -11,8 +11,8 @@ class CodexLimitsTest(unittest.TestCase):
             "other": {"primary": {"usedPercent": 100}},
         }}
         self.assertEqual(usage.codex_windows(result), [
-            {"label": "5 ч", "used": 0, "resetEpoch": None, "durationMins": 300},
-            {"label": "7 дн.", "used": 17, "resetEpoch": 1796238072, "durationMins": 10080},
+            {"kind": "primary", "used": 0, "resetEpoch": None, "durationMins": 300},
+            {"kind": "secondary", "used": 17, "resetEpoch": 1796238072, "durationMins": 10080},
         ])
 
     def test_missing_or_invalid_percent_is_not_zero(self):
@@ -24,11 +24,31 @@ class GrokUsageTest(unittest.TestCase):
     def test_ansi_rendered_weekly_limit(self):
         raw = "\x1b[2K Weekly limit (SuperGrok)││\x1b[32m██░░\x1b[0m5%││Resets: December 2, 23:10│"
         self.assertEqual(usage.grok_windows(raw), [
-            {"label": "Неделя", "used": 5, "resetText": "December 2, 23:10", "durationMins": 10080},
+            {"kind": "weekly", "used": 5, "resetText": "December 2, 23:10", "durationMins": 10080},
         ])
 
     def test_does_not_accept_unrelated_percentage(self):
         self.assertEqual(usage.grok_windows("MCP (0/1)   Context: 55%"), [])
+
+
+class CodexResetCreditsTest(unittest.TestCase):
+    def test_missing_is_unknown_but_explicit_zero_is_known(self):
+        self.assertIsNone(usage.codex_reset_credits({}))
+        self.assertIsNone(usage.codex_reset_credits({"rateLimitResetCredits": None}))
+        self.assertEqual(usage.codex_reset_credits({"rateLimitResetCredits": {"availableCount": 0}}),
+                         {"availableCount": 0, "deadlines": [], "noExpiryCount": 0})
+
+    def test_preserves_count_when_deadline_details_are_partial(self):
+        def credit(identifier, expiry, status="available", kind="codexRateLimits"):
+            return {"id": identifier, "status": status, "resetType": kind, "expiresAt": expiry}
+
+        detail = {"availableCount": 4, "credits": [
+            credit("next", 1796256000), credit("next", 1796256000),
+            credit("later", 1798860000), credit("none", None),
+            credit("redeemed", 1796100000, status="redeemed"), credit("other", None, kind="unknown"),
+        ]}
+        self.assertEqual(usage.codex_reset_credits({"rateLimitResetCredits": detail}),
+                         {"availableCount": 4, "deadlines": [1796256000, 1798860000], "noExpiryCount": 1})
 
 
 if __name__ == "__main__":
