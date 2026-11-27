@@ -138,11 +138,22 @@ struct MenuSmoke {
             precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
             return button.image!
         }
-        func background(_ image: NSImage, caption: Bool = false) -> NSColor {
+        func background(_ image: NSImage) -> NSColor {
             let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
             let inset = bitmap.pixelsWide * 2 / Int(image.size.width)
-            let x = caption ? inset : bitmap.pixelsWide - 1 - inset
-            return bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+            return bitmap.colorAt(x: inset, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+        }
+        func hasMarker(_ image: NSImage, matching: (NSColor) -> Bool) -> Bool {
+            let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            let scale = bitmap.pixelsWide / Int(image.size.width)
+            var matches = 0
+            for y in (2 * scale)..<(9 * scale) {
+                for x in (bitmap.pixelsWide / 2)..<(bitmap.pixelsWide - 2 * scale) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if matching(color) { matches += 1 }
+                }
+            }
+            return matches >= 3 * scale * scale
         }
         var weekly = [NSImage]()
         var daily = [NSImage]()
@@ -170,10 +181,11 @@ struct MenuSmoke {
         }
         precondition(weeklyColors[1] != dailyColors[1] && weeklyColors[2] != dailyColors[2])
         precondition(weeklyColors[3] == dailyColors[3])
-        let dailyCaption = daily.map { background($0, caption: true) }
-        let weeklyCaption = weekly.map { background($0, caption: true) }
-        precondition(dailyCaption.allSatisfy { $0.blueComponent - $0.redComponent > 0.3 }, "\(dailyCaption)")
-        precondition(weeklyCaption.allSatisfy { $0.redComponent - $0.blueComponent > 0.25 }, "\(weeklyCaption)")
+
+        let number = NSAttributedString(string: "100%", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)])
+        let oldWidth = 15 + max(25, ceil(number.size().width) + 8)
+        precondition(daily[0].size.width < oldWidth, "Overlapping marker should take less space than the side strip")
+        print("100% badge width: \(oldWidth) → \(daily[0].size.width) pt")
         if let path = ProcessInfo.processInfo.environment["AI_USAGE_BAR_SMOKE_PREVIEW"] {
             let step = ceil((daily + weekly).map { $0.size.width }.max()! * 2) + 14
             let preview = NSImage(size: NSSize(width: step * 4, height: 120), flipped: false) { rect in
@@ -190,5 +202,11 @@ struct MenuSmoke {
             let bitmap = NSBitmapImageRep(data: preview.tiffRepresentation!)!
             try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
         }
+        precondition(daily.allSatisfy { image in hasMarker(image) {
+            $0.blueComponent - $0.redComponent > 0.25 && $0.blueComponent - $0.greenComponent > 0.15
+        } })
+        precondition(weekly.allSatisfy { image in hasMarker(image) {
+            $0.redComponent < 0.55 && $0.redComponent - $0.greenComponent > 0.1 && $0.greenComponent - $0.blueComponent > 0.1
+        } })
     }
 }

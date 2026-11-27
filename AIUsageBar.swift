@@ -334,15 +334,18 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
         let numberAttributes: [NSAttributedString.Key: Any] = [.font: numberFont, .foregroundColor: NSColor.white]
         let numbers = badges.map { NSAttributedString(string: $0.number, attributes: numberAttributes) }
-        let markFont = NSFont.systemFont(ofSize: 10, weight: .heavy)
+        let markFont = NSFont.systemFont(ofSize: 8, weight: .heavy)
         let marks = badges.map { badge in badge.mark.map { NSAttributedString(string: $0, attributes: [
             .font: markFont, .foregroundColor: NSColor.white,
         ]) } }
-        let markWidths = marks.map { $0.map { max(15, ceil($0.size().width) + 6) } ?? 0 }
+        let markWidths = marks.map { $0.map { max(9, ceil($0.size().width) + 2) } ?? 0 }
+        let overlap: CGFloat = 3
         let widths = zip(numbers, markWidths).map { number, markWidth in
-            markWidth + max(25, ceil(number.size().width) + 8)
+            max(28, ceil(number.size().width) + 7 + max(0, markWidth - overlap))
         }
-        func textY(_ font: NSFont) -> CGFloat { ((20 - font.capHeight) / 2 + font.descender).rounded() }
+        func textY(_ font: NSFont, centeredAt center: CGFloat) -> CGFloat {
+            (center - font.capHeight / 2 + font.descender).rounded()
+        }
         let width = widths.reduce(0, +) + CGFloat((badges.count - 1) * 3)
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
@@ -363,14 +366,23 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 fill.setFill()
                 outline.fill()
-                if badge.mark != nil {
-                    let captionFill = badge.quota == .daily
+                let number = numbers[index]
+                let contentWidth = number.size().width + max(0, markWidth - overlap)
+                let numberX = x + ((badgeWidth - contentWidth) / 2).rounded(.down)
+                number.draw(at: NSPoint(x: numberX, y: textY(numberFont, centeredAt: 9)))
+                if let mark = marks[index] {
+                    // Cover only the upper-right edge of %, leaving its diagonal and lower dot readable.
+                    let markX = numberX + ceil(number.size().width) - overlap
+                    let markFill = badge.quota == .daily
                         ? NSColor(srgbRed: 0.07, green: 0.23, blue: 0.52, alpha: 1)
                         : NSColor(srgbRed: 0.41, green: 0.23, blue: 0.03, alpha: 1)
                     NSGraphicsContext.saveGraphicsState()
                     outline.addClip()
-                    captionFill.setFill()
-                    NSRect(x: x, y: 0, width: markWidth, height: 20).fill()
+                    markFill.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: markX, y: 11, width: markWidth, height: 8),
+                                 xRadius: 2, yRadius: 2).fill()
+                    mark.draw(at: NSPoint(x: markX + (markWidth - mark.size().width) / 2,
+                                          y: textY(markFont, centeredAt: 15)))
                     NSGraphicsContext.restoreGraphicsState()
                 }
                 if badge.dailyExceeded {
@@ -378,12 +390,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     outline.lineWidth = 2
                     outline.stroke()
                 }
-                if let mark = marks[index] {
-                    mark.draw(at: NSPoint(x: x + (markWidth - mark.size().width) / 2, y: textY(markFont)))
-                }
-                let number = numbers[index]
-                number.draw(at: NSPoint(x: x + markWidth + (badgeWidth - markWidth - number.size().width) / 2,
-                                        y: textY(numberFont)))
+
                 x += badgeWidth + 3
             }
             return true
