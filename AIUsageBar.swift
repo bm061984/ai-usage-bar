@@ -313,9 +313,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func dailyAllowance(_ provider: Provider, window: Reading.Window, reading: Reading,
-                                now: TimeInterval) -> (spendable: Double, normalized: Double?)? {
+                                now: TimeInterval) -> (spendable: Double, normalized: Double?, plan: Double)? {
         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
-            return (progress.dayRemaining, progress.dayRemainingPercent)
+            return (progress.dayRemaining, progress.dayRemainingPercent, progress.dayLimit)
         }
         // A fresh pre-work reading can show an unstarted plan, but must not seed the workday ledger.
         let schedule = preferences.workSchedule
@@ -326,7 +326,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dayStart = max(calendar.startOfDay(for: today).timeIntervalSince1970, sample.reset - sample.duration)
         guard let plan = schedule.budgetToday(used: sample.used, reset: sample.reset, duration: sample.duration,
                                               from: dayStart, weekendFraction: weekendFraction, calendar: calendar) else { return nil }
-        return (plan, plan > 0 ? 100 : nil)
+        return (plan, plan > 0 ? 100 : nil, plan)
     }
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
@@ -430,6 +430,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let card = MenuUsageCard()
         card.addText(provider.name, prominent: true)
         var weeklyLeft = "—", reset = "—", spendable = "—", dailyLeft = "—", resets = "—"
+        var planNote = ""
         if let reading = successes[provider], !readingIsStale(provider, reading: reading, now: now) {
             if let weekly = reading.windows?.first(where: \.isWeekly) {
                 let date = weekly.reset(measuredAt: reading.measuredAt)
@@ -439,6 +440,15 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let daily = dailyAllowance(provider, window: weekly, reading: reading, now: now) {
                         spendable = allowancePercent(daily.spendable)
                         if let normalized = daily.normalized { dailyLeft = dailyPercent(normalized) }
+                        let plan = allowancePercent(daily.plan)
+                        let weekend = WorkSchedule.isWeekend(Date(timeIntervalSince1970: now), calendar: .current)
+                        if weekend {
+                            let rate = preferences.weekendPercent
+                            planNote = t(" · Weekend plan: \(plan) (\(rate)% of weekday rate)",
+                                         " · План на выходной: \(plan) (\(rate)% от нормы будня)")
+                        } else {
+                            planNote = t(" · Weekday plan: \(plan)", " · План на будний день: \(plan)")
+                        }
                     }
                 }
             }
@@ -447,7 +457,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         card.addText(t("Weekly quota left: \(weeklyLeft) · Resets: \(reset)", "Недельный лимит: осталось \(weeklyLeft) · Сброс: \(reset)"))
-        card.addText(t("Can still spend today: \(spendable) of weekly quota", "Сегодня можно потратить ещё: \(spendable) недельного лимита"))
+        card.addText(t("Can still spend today: \(spendable) of weekly quota", "Сегодня можно потратить ещё: \(spendable) недельного лимита") + planNote)
         card.addText(t("Daily budget left: \(dailyLeft)", "Остаток дневной нормы: \(dailyLeft)"))
         card.addText(t("Manual resets banked: \(resets)", "Ручных сбросов в запасе: \(resets)"))
         return card
@@ -568,8 +578,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     MenuBar.smokeFixture(storage: storage)
 }
 
-@MainActor func badgeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
-    MenuBar.badgeSmokeFixture(storage: storage)
+@MainActor func badgeSmokeFixture(storage: UserDefaults, openingDay: Int = 23) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
+    MenuBar.badgeSmokeFixture(storage: storage, openingDay: openingDay)
 }
 
 extension MenuBar {
@@ -586,9 +596,9 @@ extension MenuBar {
         return (delegate.menu, delegate)
     }
 
-    fileprivate static func badgeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
+    fileprivate static func badgeSmokeFixture(storage: UserDefaults, openingDay: Int) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
         let calendar = Calendar.current
-        let opening = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 9))!
+        let opening = calendar.date(from: DateComponents(year: 2026, month: 11, day: openingDay, hour: 9))!
         let reset = calendar.date(byAdding: .day, value: 5, to: calendar.startOfDay(for: opening))!.timeIntervalSince1970
         var now = opening.timeIntervalSince1970
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage), clock: { now })

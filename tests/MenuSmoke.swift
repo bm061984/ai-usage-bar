@@ -31,6 +31,7 @@ struct MenuSmoke {
         precondition(!storage.bool(forKey: "provider.codex"))
         precondition(menu.items.allSatisfy { $0.view == nil })
         checkBadgeModes(storage: storage)
+        checkWeekendPlan(storage: storage)
         checkBadgePalettes()
         print("Menu smoke passed")
     }
@@ -54,7 +55,7 @@ struct MenuSmoke {
         expect("Weekly quota used: 20%") // Not the more heavily used five-hour window.
         let beforeWork = labels(menu.items[0].view!)
         precondition(beforeWork.count == 5 && beforeWork[1].hasPrefix("Weekly quota left: 80% · Resets: "))
-        precondition(beforeWork[2...].elementsEqual(["Can still spend today: 16% of weekly quota", "Daily budget left: 100%", "Manual resets banked: —"]))
+        precondition(beforeWork[2...].elementsEqual(["Can still spend today: 16% of weekly quota · Weekday plan: 16%", "Daily budget left: 100%", "Manual resets banked: —"]))
         if let path = ProcessInfo.processInfo.environment["AI_USAGE_BAR_CARD_PREVIEW"] {
             let card = menu.items[0].view!
             let bitmap = card.bitmapImageRepForCachingDisplay(in: card.bounds)!
@@ -79,12 +80,12 @@ struct MenuSmoke {
         expect("Daily budget left: 100%")
         show(15, 24)
         expect("Daily budget left: 75%")
-        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 12% of weekly quota", "Daily budget left: 75%"]))
+        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 12% of weekly quota · Weekday plan: 16%", "Daily budget left: 75%"]))
         show(30, 36)
         expect("Daily budget left: 0%")
         show(45, 40)
         expect("Daily budget left: -25%")
-        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 0% of weekly quota", "Daily budget left: -25%"]))
+        precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 0% of weekly quota · Weekday plan: 16%", "Daily budget left: -25%"]))
         expect("Daily budget exceeded")
         select(display().item(withTitle: "Alternate daily and weekly")!)
         let interval = display().item(withTitle: "Switch every 5 min")!.submenu!
@@ -109,6 +110,18 @@ struct MenuSmoke {
         expect("Daily budget left: 100%")
         show(midnight + 120, 100)
         expect("Daily budget left: —") // Nothing to allocate when the weekly quota is exhausted.
+    }
+
+    @MainActor private static func checkWeekendPlan(storage: UserDefaults) {
+        let preferences = MenuPreferences(storage: storage)
+        let (menu, _, show) = badgeSmokeFixture(storage: storage, openingDay: 28)
+        defer { storage.removeObject(forKey: "weekendPercent") }
+        for (rate, plan) in [(30, "7.5%"), (0, "0%"), (100, "18%")] {
+            preferences.chooseWeekendPercent(rate)
+            show(-600, 10)
+            let values = labels(menu.items[0].view!)
+            precondition(values.count == 5 && values[2] == "Can still spend today: \(plan) of weekly quota · Weekend plan: \(plan) (\(rate)% of weekday rate)")
+        }
     }
 
     @MainActor private static func checkBadgePalettes() {

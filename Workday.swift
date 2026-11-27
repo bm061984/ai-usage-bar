@@ -14,6 +14,11 @@ struct WorkSchedule: Codable, Equatable {
 
     var segmentDuration: TimeInterval { Double(hours * 3_600) / Double(Self.segmentCount) }
 
+    static func isWeekend(_ day: Date, calendar: Calendar) -> Bool {
+        let weekday = calendar.component(.weekday, from: day)
+        return weekday == 1 || weekday == 7
+    }
+
     func budgetToday(used: Double, reset: TimeInterval?, duration: TimeInterval?, from: TimeInterval,
                      weekendFraction: Double, calendar: Calendar = .current) -> Double? {
         guard let reset, let duration, Pace.usesDailyBudget(duration), reset > from, reset - from <= duration + 60,
@@ -27,8 +32,7 @@ struct WorkSchedule: Codable, Equatable {
               let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor {
             if let start = start(on: cursor, calendar: calendar) {
                 let elapsed = max(0, min(reset, day.end.timeIntervalSince1970, start + workSeconds) - max(from, start))
-                let weekday = calendar.component(.weekday, from: cursor)
-                let weight = weekday == 1 || weekday == 7 ? weekendFraction : 1
+                let weight = Self.isWeekend(cursor, calendar: calendar) ? weekendFraction : 1
                 let share = weight * elapsed / workSeconds
                 total += share
                 if first { today = share }
