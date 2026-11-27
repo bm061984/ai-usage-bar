@@ -18,7 +18,7 @@ struct WorkdaySmoke {
             return ledger.progress("codex.primary", sample: reading, now: now, schedule: schedule,
                                    weekendFraction: 0.3, calendar: calendar)
         }
-        precondition(sample(-0.1, used: 0) == nil)
+        precondition(sample(-0.1, used: 0)?.dayRemainingPercent == 100)
         let opening = sample(0, used: 0)!
         precondition(opening.dayRemainingPercent == 100)
         precondition(abs(opening.dayLimit - 100 / 5.6) < 0.0001)
@@ -32,6 +32,8 @@ struct WorkdaySmoke {
         // A checkpoint saved by the previous version still carries the retired block fields.
         var saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ledger)) as! [String: Any]
         var checkpoints = saved["checkpoints"] as! [String: [String: Any]]
+        checkpoints["codex.primary"]?.removeValue(forKey: "lastUsed")
+        checkpoints["codex.primary"]?["workStart"] = start
         checkpoints["codex.primary"]?["segmentIndex"] = 1
         checkpoints["codex.primary"]?["segmentUsed"] = 0
         saved["checkpoints"] = checkpoints
@@ -78,6 +80,20 @@ struct WorkdaySmoke {
         let saturdayAllowance = schedule.budgetToday(used: 10, reset: earlyReset, duration: 7 * 86_400,
                                                      from: saturdayBeforeWork, weekendFraction: 0.3, calendar: calendar)!
         precondition(abs(saturdayAllowance - 7.5) < 0.0001)
+        let nightKey = "codex.night"
+        func nightSample(_ minutes: Double, _ used: Double) -> WorkProgress? {
+            let at = midnight.timeIntervalSince1970 + 86_400 + minutes * 60
+            let reading = WorkSample(used: used, at: at, reset: reset, duration: 7 * 86_400)
+            ledger.observe(nightKey, sample: reading, schedule: schedule, calendar: calendar)
+            return ledger.progress(nightKey, sample: reading, now: at, schedule: schedule,
+                                   weekendFraction: 0.3, calendar: calendar)
+        }
+        precondition(nightSample(-2, 10)?.dayUsed == 0)
+        ledger = try JSONDecoder().decode(WorkLedger.self, from: JSONEncoder().encode(ledger))
+        precondition(nightSample(3, 12)?.dayUsed == 2)
+        precondition(nightSample(120, 14)?.dayUsed == 4)
+        precondition(nightSample(540, 14)?.dayUsed == 4)
+        precondition(nightSample(1500, 18)?.dayUsed == 0) // No attribution across a long gap.
         print("Workday smoke passed")
     }
 }

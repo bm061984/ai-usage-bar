@@ -73,11 +73,14 @@ struct MenuSmoke {
         }
         select(display().item(withTitle: "Daily only")!)
         precondition(MenuPreferences(storage: storage).badgeMode == .daily)
-        expect("Daily budget left: 100%") // Before the workday, a fresh reading can establish that today's plan is positive.
+        expect("Daily budget left: 100%") // First available sample of the calendar day.
+        show(-300, 24)
+        expect("Daily budget left: 75%") // Night spending is already counted before work.
         show(0, nil)
-        expect("Daily budget left: 100%") // No gap while waiting for the first in-hours reading.
-        show(0, 20)
-        expect("Daily budget left: 100%")
+        expect("Daily budget left: 75%") // Starting work does not reset the balance.
+        show(0, 24)
+        expect("Daily budget left: 75%")
+
         show(15, 24)
         expect("Daily budget left: 75%")
         precondition(labels(menu.items[0].view!)[2...3].elementsEqual(["Can still spend today: 12% of weekly quota · Weekday plan: 16%", "Daily budget left: 75%"]))
@@ -109,7 +112,7 @@ struct MenuSmoke {
         show(midnight + 60, nil)
         expect("Daily budget left: 100%")
         show(midnight + 120, 100)
-        expect("Daily budget left: —") // Nothing to allocate when the weekly quota is exhausted.
+        expect("Daily budget left: -300%") // Keep the day's baseline even when spending exhausts the weekly quota.
     }
 
     @MainActor private static func checkWeekendPlan(storage: UserDefaults) {

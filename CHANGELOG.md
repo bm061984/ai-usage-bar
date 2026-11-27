@@ -8,6 +8,7 @@
 - Reduce the menu to weekly quota left and reset time, today's spendable weekly share, daily budget left, and banked resets.
 - Label today's plan as weekday or weekend, and show the configured weekend rate on the same line as today's spendable amount.
 - Remove intraday blocks and their blue-dot warning; track one allowance for the whole day.
+- Track daily spend from local midnight, including usage before the scheduled workday.
 
 ## 0.3.0
 

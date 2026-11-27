@@ -66,16 +66,17 @@ struct WorkProgress {
 
 struct WorkLedger: Codable {
     private struct Checkpoint: Codable {
-        let workStart: TimeInterval
         let schedule: WorkSchedule
         let reset: TimeInterval
         let duration: TimeInterval
         let baselineAt: TimeInterval
         let baselineUsed: Double
         var lastAt: TimeInterval
+        // Optional so checkpoints written before calendar-day tracking still decode.
+        var lastUsed: Double?
 
-        func matches(start: TimeInterval, schedule: WorkSchedule, sample: WorkSample) -> Bool {
-            workStart == start && self.schedule == schedule && duration == sample.duration
+        func matches(schedule: WorkSchedule, sample: WorkSample) -> Bool {
+            self.schedule == schedule && duration == sample.duration
                 && abs(reset - sample.reset) <= 60 && sample.at < reset
         }
     }
@@ -85,28 +86,37 @@ struct WorkLedger: Codable {
 
     mutating func observe(_ key: String, sample: WorkSample, schedule: WorkSchedule, calendar: Calendar = .current) {
         guard Pace.usesDailyBudget(sample.duration), (0...100).contains(sample.used),
-              sample.reset > sample.at, sample.reset - sample.at <= sample.duration + 60,
-              let start = schedule.start(on: Date(timeIntervalSince1970: sample.at), calendar: calendar), sample.at >= start else { return }
+              sample.reset > sample.at, sample.reset - sample.at <= sample.duration + 60 else { return }
         if let last = checkpoints[key], sample.at < last.lastAt { return }
 
+        let dayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: sample.at)).timeIntervalSince1970
         var checkpoint: Checkpoint
-        if let existing = checkpoints[key], existing.matches(start: start, schedule: schedule, sample: sample), sample.used >= existing.baselineUsed {
+        if let existing = checkpoints[key], existing.lastAt >= dayStart,
+           existing.matches(schedule: schedule, sample: sample), sample.used >= existing.baselineUsed {
             checkpoint = existing
         } else {
-            checkpoint = Checkpoint(workStart: start, schedule: schedule, reset: sample.reset, duration: sample.duration,
-                                    baselineAt: sample.at, baselineUsed: sample.used, lastAt: sample.at)
+            var baselineAt = sample.at
+            var baselineUsed = sample.used
+            // Attribute the delta across midnight to the new day only between nearby polls in the same window.
+            if let previous = checkpoints[key], previous.lastAt < dayStart, sample.at - previous.lastAt <= 20 * 60,
+               previous.matches(schedule: schedule, sample: sample), let used = previous.lastUsed, used <= sample.used {
+                baselineAt = previous.lastAt
+                baselineUsed = used
+            }
+            checkpoint = Checkpoint(schedule: schedule, reset: sample.reset, duration: sample.duration,
+                                    baselineAt: baselineAt, baselineUsed: baselineUsed, lastAt: sample.at, lastUsed: sample.used)
         }
 
         checkpoint.lastAt = sample.at
+        checkpoint.lastUsed = sample.used
         checkpoints[key] = checkpoint
     }
 
     func progress(_ key: String, sample: WorkSample, now: TimeInterval, schedule: WorkSchedule,
                   weekendFraction: Double, calendar: Calendar = .current) -> WorkProgress? {
-        guard let checkpoint = checkpoints[key], sample.at == checkpoint.lastAt, now >= sample.at, now < sample.reset,
-              let start = schedule.start(on: Date(timeIntervalSince1970: now), calendar: calendar),
-              checkpoint.matches(start: start, schedule: schedule, sample: sample) else { return nil }
         let dayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        guard let checkpoint = checkpoints[key], sample.at == checkpoint.lastAt, sample.at >= dayStart,
+              now >= sample.at, now < sample.reset, checkpoint.matches(schedule: schedule, sample: sample) else { return nil }
         let budgetStart = max(dayStart, checkpoint.reset - sample.duration)
         guard let dayLimit = schedule.budgetToday(used: checkpoint.baselineUsed, reset: checkpoint.reset,
                                                   duration: sample.duration, from: budgetStart,

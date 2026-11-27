@@ -318,13 +318,12 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
             return (progress.dayRemaining, progress.dayRemainingPercent, progress.dayLimit)
         }
-        // A fresh pre-work reading can show an unstarted plan, but must not seed the workday ledger.
+        // Between midnight and the first new reading, show the unspent plan from the previous day's fresh sample.
         let schedule = preferences.workSchedule
         let calendar = Calendar.current
-        let today = Date(timeIntervalSince1970: now)
-        guard let sample = workSample(window, reading), sample.at <= now,
-              let workStart = schedule.start(on: today, calendar: calendar), sample.at < workStart else { return nil }
-        let dayStart = max(calendar.startOfDay(for: today).timeIntervalSince1970, sample.reset - sample.duration)
+        let midnight = calendar.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        guard let sample = workSample(window, reading), sample.at < midnight else { return nil }
+        let dayStart = max(midnight, sample.reset - sample.duration)
         guard let plan = schedule.budgetToday(used: sample.used, reset: sample.reset, duration: sample.duration,
                                               from: dayStart, weekendFraction: weekendFraction, calendar: calendar) else { return nil }
         return (plan, plan > 0 ? 100 : nil, plan)
