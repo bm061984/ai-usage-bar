@@ -64,12 +64,17 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var displayTimer: Timer?
     private var trackingMenu = false
-    private let preferences = MenuPreferences()
+    private let preferences: MenuPreferences
     private lazy var language = preferences.language()
     private lazy var workLedger = preferences.workLedger()
     private let loginItem = SMAppService.mainApp
     private let loginLog = Logger(subsystem: "app.aiusagebar.macos", category: "login")
     private var loginChangeFailed = false
+
+    init(preferences: MenuPreferences = MenuPreferences()) {
+        self.preferences = preferences
+        super.init()
+    }
 
     private var installed: Bool {
         let parent = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -81,7 +86,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func t(_ en: String, _ ru: String) -> String { language.text(en, ru) }
     private var weekendFraction: Double { Double(preferences.weekendPercent) / 100 }
 
-    private func isOn(_ provider: Provider) -> Bool { UserDefaults.standard.bool(forKey: provider.key) }
+    private func isOn(_ provider: Provider) -> Bool { preferences.storage.bool(forKey: provider.key) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
@@ -141,7 +146,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggle(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, let provider = Provider(rawValue: id) else { return }
         let enable = !isOn(provider)
-        UserDefaults.standard.set(enable, forKey: provider.key)
+        preferences.storage.set(enable, forKey: provider.key)
         successes[provider] = nil
         errors[provider] = nil
         if enable { refresh(provider) }
@@ -217,16 +222,16 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func info(_ title: String) {
+    private func info(_ title: String, in destination: NSMenu) {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
-        menu.addItem(item)
+        destination.addItem(item)
     }
 
-    private func action(_ title: String, selector: Selector, shortcut: String = "") -> NSMenuItem {
+    private func action(_ title: String, selector: Selector, shortcut: String = "", in destination: NSMenu? = nil) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: shortcut)
         item.target = self
-        menu.addItem(item)
+        (destination ?? menu).addItem(item)
         return item
     }
 
@@ -239,6 +244,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let number: String
         let pace: Pace
         var work: WorkSignal = .none
+        var window: Reading.Window? = nil
     }
 
     private func badge(_ provider: Provider, now: TimeInterval) -> Badge {
@@ -257,7 +263,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let work: WorkSignal = isStale ? .none : windows.compactMap {
             workProgress(provider, window: $0, reading: reading, now: now)?.signal
         }.max() ?? .none
-        return Badge(name: provider.name, number: "\(isStale ? "~" : "")\(Int(chosen.window.used.rounded()))%", pace: pace, work: work)
+        return Badge(name: provider.name, number: "\(isStale ? "~" : "")\(Int(chosen.window.used.rounded()))%",
+                     pace: pace, work: work, window: chosen.window)
     }
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
@@ -320,8 +327,69 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : t("Used: \(summary)", "Использовано: \(summary)")
         guard !trackingMenu else { return }
         menu.removeAllItems()
-        if selected.isEmpty { info(t("Choose subscriptions below", "Выберите подписки ниже")) }
-        for provider in selected {
+        if selected.isEmpty { info(t("Choose subscriptions in Settings", "Выберите подписки в настройках"), in: menu) }
+        for (provider, badge) in zip(selected, badges) {
+            addCard(overview(provider, badge: badge, now: now), to: menu)
+            let details = NSMenu()
+            addCard(providerDetails(provider, now: now), to: details)
+            addSubmenu(t("\(provider.name) details", "\(provider.name) — подробнее"), details, to: menu)
+        }
+        menu.addItem(.separator())
+        action(t("Refresh", "Обновить"), selector: #selector(refreshAction), shortcut: "r").isEnabled = !selected.isEmpty
+        addSubmenu(t("Settings", "Настройки"), settingsMenu(), to: menu)
+        menu.addItem(.separator())
+        _ = action(t("Quit", "Выйти"), selector: #selector(quit), shortcut: "q")
+    }
+
+    private func addCard(_ card: MenuUsageCard, to destination: NSMenu) {
+        let item = NSMenuItem()
+        item.view = card.sizedForMenu()
+        destination.addItem(item)
+    }
+
+    private func addSubmenu(_ title: String, _ submenu: NSMenu, to destination: NSMenu) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        destination.addItem(item)
+    }
+
+    private func overview(_ provider: Provider, badge: Badge, now: TimeInterval) -> MenuUsageCard {
+        let card = MenuUsageCard()
+        if let window = badge.window, let reading = successes[provider] {
+            let name = "\(provider.name) · \(language.window(kind: window.kind, minutes: window.durationMins))"
+            let fresh = !stale(provider)
+            card.addWindow(name, percent: fresh ? percent(window.used) : "~\(percent(window.used))", used: window.used, pace: badge.pace)
+            if fresh {
+                if let weekly = reading.windows?.first(where: { $0.durationMins == 10080 }) {
+                    let left = percent(100 - weekly.used)
+                    card.addText(t("Weekly quota left: \(left)", "Недельный лимит: осталось \(left)"), prominent: true)
+                }
+                let allowances = (reading.windows ?? []).compactMap { entry in
+                    todayRemaining(provider, window: entry, reading: reading, now: now).map { (value: $0, weekly: entry.durationMins == 10080) }
+                }
+                if let allowance = allowances.min(by: { $0.value < $1.value }) {
+                    card.addText(language.todayPlanLeft(allowancePercent(allowance.value), weekly: allowance.weekly))
+                } else if let reset = window.reset(measuredAt: reading.measuredAt), reset > now,
+                          let duration = window.duration, !Pace.usesDailyBudget(duration) {
+                    let value = percent(100 - window.used)
+                    card.addText(t("Available until reset: \(value)", "Доступно до сброса: \(value)"))
+                }
+            } else {
+                card.addText(t("Stale data", "Устаревшие данные"))
+            }
+            if let label = workLabel(badge.work) {
+                card.addText(label, tint: badge.work == .dailyExceeded ? .systemRed : .systemBlue)
+            } else if badge.pace == .risk || badge.pace == .close {
+                card.addText(language.forecast(badge.pace))
+            }
+        } else {
+            card.addText(provider.name, prominent: true)
+            card.addText(pending.contains(provider) ? t("Refreshing…", "Обновляется…") : t("No usage data", "Нет данных о расходе"))
+        }
+        return card
+    }
+
+    private func providerDetails(_ provider: Provider, now: TimeInterval) -> MenuUsageCard {
             let card = MenuUsageCard()
             card.addText(t("\(provider.name) — usage", "\(provider.name) — расход"), prominent: true)
             if let reading = successes[provider] {
@@ -338,11 +406,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     if !isStale, let timestamp, timestamp > now {
                         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
-                            addWorkProgress(progress, to: card)
-                        } else if let today = Pace.availableToday(used: window.used, reset: timestamp, duration: window.duration,
-                                                           now: now, weekendFraction: weekendFraction) {
-                            let value = today > 0 && today < 0.1 ? "<\(percent(0.1))" : percent(today)
-                            card.addText(t("Planned for the rest of today: \(value)", "На остаток дня по плану: \(value)"), prominent: true)
+                            addWorkProgress(progress, to: card, weekly: window.durationMins == 10080)
+                        } else if let today = todayRemaining(provider, window: window, reading: reading, now: now) {
+                            card.addText(language.todayPlanLeft(allowancePercent(today), weekly: window.durationMins == 10080), prominent: true)
                         } else if let duration = window.duration, duration < 7 * 86_400 {
                             let value = percent(100 - window.used)
                             card.addText(t("Available until reset: \(value)", "Доступно до сброса: \(value)"), prominent: true)
@@ -371,21 +437,19 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if pending.contains(provider) { card.addText(t("Refreshing…", "Обновляется…")) }
             if let error = errors[provider] { card.addText(language.failure(error, provider: provider.rawValue)) }
-            let item = NSMenuItem()
-            item.view = card.sizedForMenu()
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        _ = action(t("Refresh", "Обновить"), selector: #selector(refreshAction), shortcut: "r")
-        menu.items.last?.isEnabled = !selected.isEmpty
-        menu.addItem(.separator())
-        info(t("Subscriptions", "Подписки"))
+            return card
+    }
+
+    private func settingsMenu() -> NSMenu {
+        let settings = NSMenu()
+        settings.autoenablesItems = false
+        info(t("Subscriptions", "Подписки"), in: settings)
         for provider in Provider.allCases {
-            let item = action(provider.name, selector: #selector(toggle(_:)))
+            let item = action(provider.name, selector: #selector(toggle(_:)), in: settings)
             item.representedObject = provider.rawValue
             item.state = isOn(provider) ? .on : .off
         }
-        menu.addItem(.separator())
+        settings.addItem(.separator())
         let languageMenu = NSMenu()
         for choice in InterfaceLanguage.allCases {
             let item = NSMenuItem(title: choice.name, action: #selector(chooseLanguage(_:)), keyEquivalent: "")
@@ -396,7 +460,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let languageItem = NSMenuItem(title: t("Language", "Язык"), action: nil, keyEquivalent: "")
         languageItem.submenu = languageMenu
-        menu.addItem(languageItem)
+        settings.addItem(languageItem)
 
         let weekendMenu = NSMenu()
         for option in MenuPreferences.weekendOptions {
@@ -410,7 +474,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let amount = preferences.weekendPercent
         let weekendItem = NSMenuItem(title: t("Weekend budget: \(amount)%", "Норма на выходные: \(amount)%"), action: nil, keyEquivalent: "")
         weekendItem.submenu = weekendMenu
-        menu.addItem(weekendItem)
+        settings.addItem(weekendItem)
 
         let schedule = preferences.workSchedule
         let workItem = NSMenuItem(title: t("Workday: \(hour(schedule.startHour)), \(schedule.hours) hr",
@@ -423,21 +487,20 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    current: schedule.hours, selector: #selector(chooseWorkHours(_:)),
                                    title: { t("\($0) hr", "\($0) ч") }))
         workItem.submenu = workMenu
-        menu.addItem(workItem)
+        settings.addItem(workItem)
 
         let state = loginItem.status
-        let login = action(t("Launch at Login", "Запускать при входе в macOS"), selector: #selector(toggleLoginItem))
+        let login = action(t("Launch at Login", "Запускать при входе в macOS"), selector: #selector(toggleLoginItem), in: settings)
         login.isEnabled = installed
         login.state = !installed ? .off : state == .enabled ? .on : state == .requiresApproval ? .mixed : .off
         if !installed {
-            info(t("Install the app to enable this setting", "Для автозапуска установите приложение"))
+            info(t("Install the app to enable this setting", "Для автозапуска установите приложение"), in: settings)
         } else if state == .requiresApproval || loginChangeFailed {
             info(state == .requiresApproval ? t("macOS approval required", "Нужно разрешение macOS")
-                : t("Could not change the login item", "Не удалось изменить автозапуск"))
-            _ = action(t("Open Login Items Settings…", "Открыть настройки объектов входа…"), selector: #selector(openLoginSettings))
+                : t("Could not change the login item", "Не удалось изменить автозапуск"), in: settings)
+            _ = action(t("Open Login Items Settings…", "Открыть настройки объектов входа…"), selector: #selector(openLoginSettings), in: settings)
         }
-        menu.addItem(.separator())
-        _ = action(t("Quit", "Выйти"), selector: #selector(quit), shortcut: "q")
+        return settings
     }
 
     private func addCodexReset(to card: MenuUsageCard, reading: Reading, now: TimeInterval, isStale: Bool) {
@@ -493,13 +556,23 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func addWorkProgress(_ progress: WorkProgress, to card: MenuUsageCard) {
+    private func todayRemaining(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> Double? {
+        workProgress(provider, window: window, reading: reading, now: now)?.dayRemaining
+            ?? preferences.workSchedule.budgetToday(used: window.used, reset: window.reset(measuredAt: reading.measuredAt),
+                                                    duration: window.duration, from: now, weekendFraction: weekendFraction)
+    }
+
+    private func allowancePercent(_ value: Double) -> String {
+        value > 0 && value < 0.1 ? "<\(percent(0.1))" : percent(value)
+    }
+
+    private func addWorkProgress(_ progress: WorkProgress, to card: MenuUsageCard, weekly: Bool) {
         let used = percent(progress.dayUsed)
         let limit = percent(progress.dayLimit)
-        let left = percent(max(0, progress.dayLimit - progress.dayUsed))
         let since = formatTime(progress.baselineAt)
-        card.addText(t("Today since \(since): \(used) / \(limit)", "Сегодня с \(since): \(used) / \(limit)"), prominent: true)
-        card.addText(t("Daily budget left: \(left)", "Остаток дневной нормы: \(left)"))
+        card.addText(language.todayPlanLeft(allowancePercent(progress.dayRemaining), weekly: weekly), prominent: true)
+        card.addText(language.todayPlanBudget(limit, weekly: weekly))
+        card.addText(language.todayPlanUsage(used, since: since))
         if let segment = progress.segment {
             let end = formatTime(segment.end)
             let range = "\(segment.index)/\(WorkSchedule.segmentCount)"
@@ -520,6 +593,26 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+#if MENU_SMOKE
+@MainActor func menuSmokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
+    MenuBar.smokeFixture(storage: storage)
+}
+
+extension MenuBar {
+    fileprivate static func smokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
+        let delegate = MenuBar(preferences: MenuPreferences(storage: storage))
+        delegate.language = .en
+        storage.set(true, forKey: Provider.codex.key)
+        let now = Date().timeIntervalSince1970
+        delegate.successes[.codex] = Reading(windows: [.init(kind: "primary", used: 65, resetEpoch: now + 3600,
+                                                          resetText: nil, durationMins: 300)],
+                                             measuredAt: now, errorCode: nil,
+                                             resetCredits: .init(availableCount: 1, deadlines: [now + 7200], noExpiryCount: 0))
+        delegate.update()
+        return (delegate.menu, delegate)
+    }
+}
+#else
 @main
 private enum AIUsageBar {
     @MainActor static func main() {
@@ -530,3 +623,4 @@ private enum AIUsageBar {
         withExtendedLifetime(delegate) { app.run() }
     }
 }
+#endif

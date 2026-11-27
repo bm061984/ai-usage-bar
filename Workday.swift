@@ -14,6 +14,31 @@ struct WorkSchedule: Codable, Equatable {
 
     var segmentDuration: TimeInterval { Double(hours * 3_600) / Double(Self.segmentCount) }
 
+    func budgetToday(used: Double, reset: TimeInterval?, duration: TimeInterval?, from: TimeInterval,
+                     weekendFraction: Double, calendar: Calendar = .current) -> Double? {
+        guard let reset, let duration, Pace.usesDailyBudget(duration), reset > from, reset - from <= duration + 60,
+              (0...100).contains(used), (0...1).contains(weekendFraction) else { return nil }
+        var cursor = calendar.startOfDay(for: Date(timeIntervalSince1970: from))
+        var total = 0.0
+        var today = 0.0
+        var first = true
+        let workSeconds = Double(hours * 3600)
+        while cursor.timeIntervalSince1970 < reset,
+              let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor {
+            if let start = start(on: cursor, calendar: calendar) {
+                let elapsed = max(0, min(reset, day.end.timeIntervalSince1970, start + workSeconds) - max(from, start))
+                let weekday = calendar.component(.weekday, from: cursor)
+                let weight = weekday == 1 || weekday == 7 ? weekendFraction : 1
+                let share = weight * elapsed / workSeconds
+                total += share
+                if first { today = share }
+            }
+            first = false
+            cursor = day.end
+        }
+        return total > 0 ? (100 - used) * min(1, today / total) : 0
+    }
+
     func segment(at time: TimeInterval, start: TimeInterval) -> Int? {
         let offset = time - start
         guard offset >= 0, offset < segmentDuration * Double(Self.segmentCount) else { return nil }
@@ -44,7 +69,10 @@ struct WorkProgress {
     let baselineAt: TimeInterval
     let dayUsed: Double
     let dayLimit: Double
+    let windowRemaining: Double
     let segment: Segment?
+
+    var dayRemaining: Double { max(0, min(windowRemaining, dayLimit - dayUsed)) }
 
     var signal: WorkSignal {
         let tolerance = 1e-9
@@ -103,9 +131,9 @@ struct WorkLedger: Codable {
               checkpoint.matches(start: start, schedule: schedule, sample: sample) else { return nil }
         let dayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
         let budgetStart = max(dayStart, checkpoint.reset - sample.duration)
-        guard let dayLimit = Pace.availableToday(used: checkpoint.baselineUsed, reset: checkpoint.reset,
-                                                 duration: sample.duration, now: budgetStart,
-                                                 weekendFraction: weekendFraction, calendar: calendar) else { return nil }
+        guard let dayLimit = schedule.budgetToday(used: checkpoint.baselineUsed, reset: checkpoint.reset,
+                                                  duration: sample.duration, from: budgetStart,
+                                                  weekendFraction: weekendFraction, calendar: calendar) else { return nil }
         var segment: WorkProgress.Segment?
         if let current = schedule.segment(at: now, start: start), current == checkpoint.segmentIndex,
            let baseline = checkpoint.segmentUsed {
@@ -114,6 +142,6 @@ struct WorkLedger: Codable {
                             limit: dayLimit / Double(WorkSchedule.segmentCount))
         }
         return WorkProgress(baselineAt: checkpoint.baselineAt, dayUsed: max(0, sample.used - checkpoint.baselineUsed),
-                            dayLimit: dayLimit, segment: segment)
+                            dayLimit: dayLimit, windowRemaining: 100 - sample.used, segment: segment)
     }
 }

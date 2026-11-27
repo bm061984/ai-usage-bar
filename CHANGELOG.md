@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Compact tray overview with separate provider details and settings submenus.
+- Show provider-reported weekly quota left separately from the daily plan; allocate the daily plan only over scheduled work hours before reset.
+- Label the daily budget and the usage since the first reading on separate lines, with the quota window named explicitly.
+
 ## 0.2.0
 
 - English and Russian menus, dates, and status messages; language changes take effect immediately.

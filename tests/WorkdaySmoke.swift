@@ -49,6 +49,25 @@ struct WorkdaySmoke {
                                           weekendFraction: 0.3, calendar: calendar)!
         precondition(abs(weekendPlan.dayLimit - 25) < 0.0001)
         precondition(abs(weekendPlan.segment!.limit - 6.25) < 0.0001)
+
+        // Friday to Thursday 02:00: Thursday has no working time before reset.
+        let friday = start + 4 * 86_400
+        let earlyReset = start + 10 * 86_400 - 7 * 3600
+        let workKey = "codex.primary"
+        let first = WorkSample(used: 6, at: friday, reset: earlyReset, duration: 7 * 86_400)
+        ledger.observe(workKey, sample: first, schedule: schedule, calendar: calendar)
+        let next = WorkSample(used: 7, at: friday + 3600, reset: earlyReset, duration: 7 * 86_400)
+        ledger.observe(workKey, sample: next, schedule: schedule, calendar: calendar)
+        let corrected = ledger.progress(workKey, sample: next, now: next.at, schedule: schedule,
+                                        weekendFraction: 0.3, calendar: calendar)!
+        precondition(abs(corrected.dayLimit - 94 / 4.6) < 0.0001, "Only working hours should consume the daily allocation")
+        precondition(abs(corrected.dayUsed - 1) < 0.0001)
+        precondition(abs(corrected.dayRemaining - (94 / 4.6 - 1)) < 0.0001)
+        let middayReset = friday + 5 * 3600
+        precondition(schedule.budgetToday(used: 7, reset: middayReset, duration: 7 * 86_400,
+                                           from: next.at, weekendFraction: 0.3, calendar: calendar) == 93)
+        precondition(schedule.budgetToday(used: 7, reset: earlyReset, duration: 7 * 86_400,
+                                           from: friday + 11 * 3600, weekendFraction: 0.3, calendar: calendar) == 0)
         print("Workday smoke passed")
     }
 }

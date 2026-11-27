@@ -32,3 +32,5 @@ test:
 	build/preferences-smoke
 	xcrun swiftc Pace.swift Workday.swift tests/WorkdaySmoke.swift -o build/workday-smoke
 	build/workday-smoke
+	xcrun swiftc -D MENU_SMOKE $(SOURCES) tests/MenuSmoke.swift -o build/menu-smoke
+	build/menu-smoke

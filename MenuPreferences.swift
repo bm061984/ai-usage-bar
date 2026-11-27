@@ -89,6 +89,24 @@ enum InterfaceLanguage: String, CaseIterable {
         }
     }
 
+    func todayPlanLeft(_ value: String, weekly: Bool) -> String {
+        let unit = quotaUnit(weekly: weekly)
+        return text("Today’s plan: \(value) \(unit) left", "На сегодня: осталось \(value) \(unit)")
+    }
+
+    func todayPlanBudget(_ planned: String, weekly: Bool) -> String {
+        let unit = quotaUnit(weekly: weekly)
+        return text("Today’s budget: \(planned) \(unit)", "План на день: \(planned) \(unit)")
+    }
+
+    func todayPlanUsage(_ used: String, since: String) -> String {
+        text("Used since first reading (\(since)): \(used)", "Потрачено с первого замера (\(since)): \(used)")
+    }
+
+    private func quotaUnit(weekly: Bool) -> String {
+        weekly ? text("of the weekly quota", "недельного лимита") : text("of this window’s quota", "лимита окна")
+    }
+
     func forecast(_ pace: Pace) -> String {
         switch pace {
         case .unknown: return text("No forecast", "Нет прогноза")
