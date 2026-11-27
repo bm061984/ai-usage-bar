@@ -1,6 +1,14 @@
 import Foundation
 import ServiceManagement
 
+enum BadgeQuota: String {
+    case daily, weekly
+}
+
+enum BadgeMode: String, CaseIterable {
+    case weekly, daily, alternating
+}
+
 struct MenuPreferences {
     var storage: UserDefaults = .standard
 
@@ -13,6 +21,36 @@ struct MenuPreferences {
 
     func choose(_ language: InterfaceLanguage) {
         storage.set(language.rawValue, forKey: "interfaceLanguage")
+    }
+
+    static let badgeIntervalOptions = [1, 2, 5, 10, 15, 30, 60]
+
+    var badgeMode: BadgeMode {
+        storage.string(forKey: "badgeMode").flatMap(BadgeMode.init(rawValue:)) ?? .weekly
+    }
+
+    func chooseBadgeMode(_ mode: BadgeMode) {
+        storage.set(mode.rawValue, forKey: "badgeMode")
+    }
+
+    var badgeInterval: Int {
+        let value = storage.integer(forKey: "badgeIntervalMinutes")
+        return Self.badgeIntervalOptions.contains(value) ? value : 5
+    }
+
+    func chooseBadgeInterval(_ minutes: Int) {
+        guard Self.badgeIntervalOptions.contains(minutes) else { return }
+        storage.set(minutes, forKey: "badgeIntervalMinutes")
+    }
+
+    func badgeQuota(elapsed: TimeInterval) -> BadgeQuota {
+        switch badgeMode {
+        case .weekly: return .weekly
+        case .daily: return .daily
+        case .alternating:
+            let period = Double(badgeInterval * 60)
+            return max(0, elapsed).truncatingRemainder(dividingBy: 2 * period) < period ? .daily : .weekly
+        }
     }
 
     static let weekendOptions = [0, 30, 50, 100]
@@ -101,6 +139,14 @@ enum InterfaceLanguage: String, CaseIterable {
 
     func todayPlanUsage(_ used: String, since: String) -> String {
         text("Used since first reading (\(since)): \(used)", "Потрачено с первого замера (\(since)): \(used)")
+    }
+
+    func badgeModeName(_ mode: BadgeMode) -> String {
+        switch mode {
+        case .weekly: return text("Weekly only", "Только недельный")
+        case .daily: return text("Daily only", "Только дневной")
+        case .alternating: return text("Alternate daily and weekly", "Чередовать дневной и недельный")
+        }
     }
 
     private func quotaUnit(weekly: Bool) -> String {

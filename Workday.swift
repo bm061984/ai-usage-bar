@@ -73,6 +73,11 @@ struct WorkProgress {
     let segment: Segment?
 
     var dayRemaining: Double { max(0, min(windowRemaining, dayLimit - dayUsed)) }
+    var dayRemainingPercent: Double? {
+        guard dayLimit > 0 else { return nil }
+        if abs(dayLimit - dayUsed) <= 1e-9 { return 0 }
+        return (dayLimit - dayUsed) / dayLimit * 100
+    }
 
     var signal: WorkSignal {
         let tolerance = 1e-9

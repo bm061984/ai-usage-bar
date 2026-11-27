@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Tray badges can show signed daily budget remaining, weekly quota used, or alternate between them on a configurable interval. The overview, quota forecasts and budget warnings remain independent of the badge display mode.
+- Daily and weekly badges use distinct palettes, with green shades for normal forecasts in both modes.
+
 ## 0.3.0
 
 - Compact tray overview with separate provider details and settings submenus.

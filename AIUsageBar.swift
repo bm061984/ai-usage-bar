@@ -21,6 +21,7 @@ private struct Reading: Decodable {
         }
 
         var duration: TimeInterval? { durationMins.map { $0 * 60 } }
+        var isWeekly: Bool { durationMins == 10080 }
 
         func pace(measuredAt: TimeInterval?, now: TimeInterval, weekendFraction: Double) -> Pace {
             Pace.estimate(used: used, reset: reset(measuredAt: measuredAt), duration: duration,
@@ -65,14 +66,17 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var displayTimer: Timer?
     private var trackingMenu = false
     private let preferences: MenuPreferences
+    private let clock: () -> TimeInterval
+    private lazy var displayEpoch = clock()
     private lazy var language = preferences.language()
     private lazy var workLedger = preferences.workLedger()
     private let loginItem = SMAppService.mainApp
     private let loginLog = Logger(subsystem: "app.aiusagebar.macos", category: "login")
     private var loginChangeFailed = false
 
-    init(preferences: MenuPreferences = MenuPreferences()) {
+    init(preferences: MenuPreferences = MenuPreferences(), clock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.preferences = preferences
+        self.clock = clock
         super.init()
     }
 
@@ -102,7 +106,14 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             self?.refresh()
         }
-        displayTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.update() }
+        scheduleDisplayUpdates()
+    }
+
+    private func scheduleDisplayUpdates() {
+        displayTimer?.invalidate()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.update() }
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -164,6 +175,23 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func chooseWeekendBudget(_ sender: NSMenuItem) {
         preferences.chooseWeekendPercent(sender.tag)
+        update()
+    }
+
+    @objc private func chooseBadgeMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let choice = BadgeMode(rawValue: raw) else { return }
+        preferences.chooseBadgeMode(choice)
+        restartBadgeRotation()
+    }
+
+    @objc private func chooseBadgeInterval(_ sender: NSMenuItem) {
+        preferences.chooseBadgeInterval(sender.tag)
+        restartBadgeRotation()
+    }
+
+    private func restartBadgeRotation() {
+        displayEpoch = clock()
+        if displayTimer != nil { scheduleDisplayUpdates() }
         update()
     }
 
@@ -243,15 +271,18 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let name: String
         let number: String
         let pace: Pace
+        var mark: String? = nil
+        var quota: BadgeQuota = .weekly
         var work: WorkSignal = .none
         var window: Reading.Window? = nil
     }
 
-    private func badge(_ provider: Provider, now: TimeInterval) -> Badge {
+    private func badge(_ provider: Provider, quota: BadgeQuota, now: TimeInterval) -> Badge {
+        let mark = quota == .daily ? t("D", "Д") : t("W", "Н")
         guard let reading = successes[provider], let windows = reading.windows, !windows.isEmpty else {
-            return Badge(name: provider.name, number: pending.contains(provider) ? "…" : "—", pace: .unknown)
+            return Badge(name: provider.name, number: pending.contains(provider) ? "…" : "—", pace: .unknown, mark: mark, quota: quota)
         }
-        let isStale = stale(provider)
+        let isStale = stale(provider, now: now)
         let choices = windows.map {
             (window: $0, pace: isStale ? .unknown : $0.pace(measuredAt: reading.measuredAt, now: now, weekendFraction: weekendFraction))
         }
@@ -263,24 +294,42 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let work: WorkSignal = isStale ? .none : windows.compactMap {
             workProgress(provider, window: $0, reading: reading, now: now)?.signal
         }.max() ?? .none
-        return Badge(name: provider.name, number: "\(isStale ? "~" : "")\(Int(chosen.window.used.rounded()))%",
-                     pace: pace, work: work, window: chosen.window)
+        var number = "—"
+        if let weekly = windows.first(where: \.isWeekly) {
+            if quota == .weekly {
+                number = "\(isStale ? "~" : "")\(Int(weekly.used.rounded()))%"
+            } else if !isStale, let remaining = workProgress(provider, window: weekly, reading: reading, now: now)?.dayRemainingPercent {
+                let rounded = remaining.rounded()
+                number = remaining < 0 && rounded == 0 ? "−<1%"
+                    : "\(rounded.formatted(.number.locale(language.locale).grouping(.never).precision(.fractionLength(0))))%"
+            }
+        }
+        return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, work: work, window: chosen.window)
     }
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
         let badges = selected.isEmpty ? [Badge(name: "AI", number: "—", pace: .unknown)] : selected
-        let width = CGFloat(badges.count * 36 + (badges.count - 1) * 3)
+        let numberAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
+        ]
+        let numbers = badges.map { NSAttributedString(string: $0.number, attributes: numberAttributes) }
+        let widths = numbers.map { max(36, ceil($0.size().width) + 6) }
+        let width = widths.reduce(0, +) + CGFloat((badges.count - 1) * 3)
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
+            var x: CGFloat = 0
             for (index, badge) in badges.enumerated() {
-                let x = CGFloat(index * 39)
-                let outline = NSBezierPath(roundedRect: NSRect(x: x + 0.5, y: 0.5, width: 35, height: 19),
+                let badgeWidth = widths[index]
+                let outline = NSBezierPath(roundedRect: NSRect(x: x + 0.5, y: 0.5, width: badgeWidth - 1, height: 19),
                                            xRadius: 4, yRadius: 4)
                 let fill: NSColor
-                switch badge.pace {
-                case .safe: fill = NSColor(srgbRed: 0.08, green: 0.42, blue: 0.25, alpha: 1)
-                case .close: fill = NSColor(srgbRed: 0.59, green: 0.34, blue: 0.02, alpha: 1)
-                case .risk: fill = NSColor(srgbRed: 0.66, green: 0.16, blue: 0.20, alpha: 1)
-                case .unknown: fill = NSColor(srgbRed: 0.32, green: 0.34, blue: 0.37, alpha: 1)
+                switch (badge.quota, badge.pace) {
+                case (.daily, .safe): fill = NSColor(srgbRed: 0.02, green: 0.47, blue: 0.43, alpha: 1)
+                case (.daily, .close): fill = NSColor(srgbRed: 0.52, green: 0.41, blue: 0.04, alpha: 1)
+                case (.daily, .risk): fill = NSColor(srgbRed: 0.57, green: 0.13, blue: 0.37, alpha: 1)
+                case (.weekly, .safe): fill = NSColor(srgbRed: 0.08, green: 0.42, blue: 0.25, alpha: 1)
+                case (.weekly, .close): fill = NSColor(srgbRed: 0.64, green: 0.29, blue: 0.05, alpha: 1)
+                case (.weekly, .risk): fill = NSColor(srgbRed: 0.66, green: 0.16, blue: 0.20, alpha: 1)
+                case (_, .unknown): fill = NSColor(srgbRed: 0.32, green: 0.34, blue: 0.37, alpha: 1)
                 }
                 fill.setFill()
                 outline.fill()
@@ -290,41 +339,42 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     outline.stroke()
                 } else if badge.work == .segmentAhead {
                     NSColor(srgbRed: 0.40, green: 0.77, blue: 1, alpha: 1).setFill()
-                    NSBezierPath(ovalIn: NSRect(x: x + 29, y: 13, width: 5, height: 5)).fill()
+                    NSBezierPath(ovalIn: NSRect(x: x + badgeWidth - 7, y: 13, width: 4, height: 4)).fill()
                 }
-                let title = NSAttributedString(string: badge.name.uppercased(), attributes: [
+                let caption = badge.mark.map { "\(badge.name.uppercased()) \($0)" } ?? badge.name.uppercased()
+                let title = NSAttributedString(string: caption, attributes: [
                     .font: NSFont.systemFont(ofSize: 6, weight: .bold), .foregroundColor: NSColor.white,
                 ])
-                let number = NSAttributedString(string: badge.number, attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
-                ])
-                title.draw(at: NSPoint(x: x + (36 - title.size().width) / 2, y: 11))
-                number.draw(at: NSPoint(x: x + (36 - number.size().width) / 2, y: 1))
+                let number = numbers[index]
+                title.draw(at: NSPoint(x: x + (badgeWidth - title.size().width) / 2, y: 11))
+                number.draw(at: NSPoint(x: x + (badgeWidth - number.size().width) / 2, y: 1))
+                x += badgeWidth + 3
             }
             return true
         }
         return image
     }
 
-    private func stale(_ provider: Provider) -> Bool {
+    private func stale(_ provider: Provider, now: TimeInterval) -> Bool {
         guard let reading = successes[provider] else { return false }
-        return errors[provider] != nil || (reading.measuredAt.map { Date().timeIntervalSince1970 - $0 > 20 * 60 } ?? true)
-            || reading.windows?.contains(where: { ($0.reset(measuredAt: reading.measuredAt) ?? .infinity) <= Date().timeIntervalSince1970 }) == true
+        return errors[provider] != nil || (reading.measuredAt.map { now - $0 > 20 * 60 } ?? true)
+            || reading.windows?.contains(where: { ($0.reset(measuredAt: reading.measuredAt) ?? .infinity) <= now }) == true
     }
 
     private func update() {
         let selected = Provider.allCases.filter(isOn)
-        let now = Date().timeIntervalSince1970
-        let badges = selected.map { badge($0, now: now) }
+        let now = clock()
+        let quota = preferences.badgeQuota(elapsed: now - displayEpoch)
+        let metric = quota == .daily ? t("Daily budget left", "Остаток дневной нормы") : t("Weekly quota used", "Расход недельного лимита")
+        let badges = selected.map { badge($0, quota: quota, now: now) }
         let summary = badges.map {
-            let base = "\($0.name) \($0.number), \(language.forecast($0.pace))"
+            let base = "\($0.name) — \(metric): \($0.number), \(language.forecast($0.pace))"
             return workLabel($0.work).map { "\(base), \($0)" } ?? base
         }.joined(separator: " · ")
         status.button?.image = badgeIcon(badges)
         status.button?.imagePosition = .imageOnly
         status.button?.setAccessibilityLabel(summary.isEmpty ? "AI Usage Bar" : summary)
-        status.button?.toolTip = summary.isEmpty ? t("AI Usage Bar — choose subscriptions", "AI Usage Bar — выберите подписки")
-            : t("Used: \(summary)", "Использовано: \(summary)")
+        status.button?.toolTip = summary.isEmpty ? t("AI Usage Bar — choose subscriptions", "AI Usage Bar — выберите подписки") : summary
         guard !trackingMenu else { return }
         menu.removeAllItems()
         if selected.isEmpty { info(t("Choose subscriptions in Settings", "Выберите подписки в настройках"), in: menu) }
@@ -357,15 +407,15 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let card = MenuUsageCard()
         if let window = badge.window, let reading = successes[provider] {
             let name = "\(provider.name) · \(language.window(kind: window.kind, minutes: window.durationMins))"
-            let fresh = !stale(provider)
+            let fresh = !stale(provider, now: now)
             card.addWindow(name, percent: fresh ? percent(window.used) : "~\(percent(window.used))", used: window.used, pace: badge.pace)
             if fresh {
-                if let weekly = reading.windows?.first(where: { $0.durationMins == 10080 }) {
+                if let weekly = reading.windows?.first(where: \.isWeekly) {
                     let left = percent(100 - weekly.used)
                     card.addText(t("Weekly quota left: \(left)", "Недельный лимит: осталось \(left)"), prominent: true)
                 }
                 let allowances = (reading.windows ?? []).compactMap { entry in
-                    todayRemaining(provider, window: entry, reading: reading, now: now).map { (value: $0, weekly: entry.durationMins == 10080) }
+                    todayRemaining(provider, window: entry, reading: reading, now: now).map { (value: $0, weekly: entry.isWeekly) }
                 }
                 if let allowance = allowances.min(by: { $0.value < $1.value }) {
                     card.addText(language.todayPlanLeft(allowancePercent(allowance.value), weekly: allowance.weekly))
@@ -393,7 +443,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let card = MenuUsageCard()
             card.addText(t("\(provider.name) — usage", "\(provider.name) — расход"), prominent: true)
             if let reading = successes[provider] {
-                let isStale = stale(provider)
+                let isStale = stale(provider, now: now)
                 for window in reading.windows ?? [] {
                     let timestamp = window.reset(measuredAt: reading.measuredAt)
                     let pace: Pace = isStale ? .unknown
@@ -406,9 +456,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     if !isStale, let timestamp, timestamp > now {
                         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
-                            addWorkProgress(progress, to: card, weekly: window.durationMins == 10080)
+                            addWorkProgress(progress, to: card, weekly: window.isWeekly)
                         } else if let today = todayRemaining(provider, window: window, reading: reading, now: now) {
-                            card.addText(language.todayPlanLeft(allowancePercent(today), weekly: window.durationMins == 10080), prominent: true)
+                            card.addText(language.todayPlanLeft(allowancePercent(today), weekly: window.isWeekly), prominent: true)
                         } else if let duration = window.duration, duration < 7 * 86_400 {
                             let value = percent(100 - window.used)
                             card.addText(t("Available until reset: \(value)", "Доступно до сброса: \(value)"), prominent: true)
@@ -431,7 +481,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             if provider == .codex, let reading = successes[provider] {
-                addCodexReset(to: card, reading: reading, now: now, isStale: stale(provider))
+                addCodexReset(to: card, reading: reading, now: now, isStale: stale(provider, now: now))
             } else if provider == .grok, successes[provider] != nil {
                 card.addText(t("Manual reset: not reported by Grok", "Ручной сброс: Grok не сообщает"), subdued: true)
             }
@@ -461,6 +511,19 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let languageItem = NSMenuItem(title: t("Language", "Язык"), action: nil, keyEquivalent: "")
         languageItem.submenu = languageMenu
         settings.addItem(languageItem)
+
+        let displayMenu = NSMenu()
+        for mode in BadgeMode.allCases {
+            let item = action(language.badgeModeName(mode), selector: #selector(chooseBadgeMode(_:)), in: displayMenu)
+            item.representedObject = mode.rawValue
+            item.state = preferences.badgeMode == mode ? .on : .off
+        }
+        displayMenu.addItem(.separator())
+        let minutes = preferences.badgeInterval
+        displayMenu.addItem(workPicker(t("Switch every \(minutes) min", "Переключать каждые \(minutes) мин"),
+                                       options: MenuPreferences.badgeIntervalOptions, current: minutes,
+                                       selector: #selector(chooseBadgeInterval(_:)), title: { t("\($0) min", "\($0) мин") }))
+        addSubmenu(t("Menu bar display", "Отображение в строке меню"), displayMenu, to: settings)
 
         let weekendMenu = NSMenu()
         for option in MenuPreferences.weekendOptions {
@@ -598,6 +661,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     MenuBar.smokeFixture(storage: storage)
 }
 
+@MainActor func badgeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
+    MenuBar.badgeSmokeFixture(storage: storage)
+}
+
 extension MenuBar {
     fileprivate static func smokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage))
@@ -610,6 +677,28 @@ extension MenuBar {
                                              resetCredits: .init(availableCount: 1, deadlines: [now + 7200], noExpiryCount: 0))
         delegate.update()
         return (delegate.menu, delegate)
+    }
+
+    fileprivate static func badgeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
+        let calendar = Calendar.current
+        let opening = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 9))!
+        let reset = calendar.date(byAdding: .day, value: 5, to: calendar.startOfDay(for: opening))!.timeIntervalSince1970
+        var now = opening.timeIntervalSince1970
+        let delegate = MenuBar(preferences: MenuPreferences(storage: storage), clock: { now })
+        delegate.language = .en
+        storage.set(true, forKey: Provider.codex.key)
+        return (delegate.menu, delegate.status.button!, { elapsed, used in
+            now = opening.timeIntervalSince1970 + elapsed
+            if let used {
+                let reading = Reading(windows: [
+                    .init(kind: "primary", used: 65, resetEpoch: opening.timeIntervalSince1970 + 3600, resetText: nil, durationMins: 300),
+                    .init(kind: "secondary", used: used, resetEpoch: reset, resetText: nil, durationMins: 10080),
+                ], measuredAt: now, errorCode: nil, resetCredits: nil)
+                delegate.successes[.codex] = reading
+                delegate.observeWork(.codex, reading: reading)
+            }
+            delegate.update()
+        })
     }
 }
 #else
