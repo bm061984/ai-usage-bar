@@ -331,27 +331,24 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
         let badges = selected.isEmpty ? [Badge(name: "AI", number: "—", pace: .unknown)] : selected
-        let numberAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
-        ]
+        let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        let numberAttributes: [NSAttributedString.Key: Any] = [.font: numberFont, .foregroundColor: NSColor.white]
         let numbers = badges.map { NSAttributedString(string: $0.number, attributes: numberAttributes) }
-        let titleFont = NSFont.systemFont(ofSize: 6, weight: .bold)
-        let markFont = NSFont.systemFont(ofSize: 9, weight: .heavy)
-        let titles = badges.map { NSAttributedString(string: $0.name.uppercased(), attributes: [
-            .font: titleFont, .foregroundColor: NSColor.white,
-        ]) }
+        let markFont = NSFont.systemFont(ofSize: 10, weight: .heavy)
         let marks = badges.map { badge in badge.mark.map { NSAttributedString(string: $0, attributes: [
             .font: markFont, .foregroundColor: NSColor.white,
         ]) } }
-        let captionWidths = zip(titles, marks).map { title, mark in
-            title.size().width + (mark.map { 2 + $0.size().width } ?? 0)
+        let markWidths = marks.map { $0.map { max(15, ceil($0.size().width) + 6) } ?? 0 }
+        let widths = zip(numbers, markWidths).map { number, markWidth in
+            markWidth + max(25, ceil(number.size().width) + 8)
         }
-        let widths = zip(numbers, captionWidths).map { number, caption in max(36, ceil(max(number.size().width, caption)) + 6) }
+        func textY(_ font: NSFont) -> CGFloat { ((20 - font.capHeight) / 2 + font.descender).rounded() }
         let width = widths.reduce(0, +) + CGFloat((badges.count - 1) * 3)
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
             for (index, badge) in badges.enumerated() {
                 let badgeWidth = widths[index]
+                let markWidth = markWidths[index]
                 let outline = NSBezierPath(roundedRect: NSRect(x: x + 0.5, y: 0.5, width: badgeWidth - 1, height: 19),
                                            xRadius: 4, yRadius: 4)
                 let fill: NSColor
@@ -373,7 +370,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     NSGraphicsContext.saveGraphicsState()
                     outline.addClip()
                     captionFill.setFill()
-                    NSRect(x: x, y: 11, width: badgeWidth, height: 9).fill()
+                    NSRect(x: x, y: 0, width: markWidth, height: 20).fill()
                     NSGraphicsContext.restoreGraphicsState()
                 }
                 if badge.dailyExceeded {
@@ -381,15 +378,12 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     outline.lineWidth = 2
                     outline.stroke()
                 }
-                let title = titles[index]
-                let captionX = x + (badgeWidth - captionWidths[index]) / 2
-                title.draw(at: NSPoint(x: captionX, y: 11))
                 if let mark = marks[index] {
-                    let markY = (11 + (8 - markFont.capHeight) / 2 + markFont.descender).rounded(.down)
-                    mark.draw(at: NSPoint(x: captionX + title.size().width + 2, y: markY))
+                    mark.draw(at: NSPoint(x: x + (markWidth - mark.size().width) / 2, y: textY(markFont)))
                 }
                 let number = numbers[index]
-                number.draw(at: NSPoint(x: x + (badgeWidth - number.size().width) / 2, y: 1))
+                number.draw(at: NSPoint(x: x + markWidth + (badgeWidth - markWidth - number.size().width) / 2,
+                                        y: textY(numberFont)))
                 x += badgeWidth + 3
             }
             return true

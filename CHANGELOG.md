@@ -9,7 +9,7 @@
 - Label today's plan as weekday or weekend, and show the configured weekend rate on the same line as today's spendable amount.
 - Remove intraday blocks and their blue-dot warning; track one allowance for the whole day.
 - Track daily spend from local midnight, including usage before the scheduled workday.
-- Make daily and weekly badges easier to tell apart with distinct greens, fixed blue and ochre headers, and larger mode letters.
+- Make daily and weekly badges easier to tell apart with distinct greens and fixed blue and ochre mode markers. Remove provider names from the badges to make room for larger percentages.
 
 ## 0.3.0
 

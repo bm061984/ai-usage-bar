@@ -140,9 +140,9 @@ struct MenuSmoke {
         }
         func background(_ image: NSImage, caption: Bool = false) -> NSColor {
             let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
-            let x = bitmap.pixelsWide * 2 / Int(image.size.width)
-            let y = caption ? bitmap.pixelsHigh / 4 : bitmap.pixelsHigh * 3 / 5
-            return bitmap.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+            let inset = bitmap.pixelsWide * 2 / Int(image.size.width)
+            let x = caption ? inset : bitmap.pixelsWide - 1 - inset
+            return bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
         }
         var weekly = [NSImage]()
         var daily = [NSImage]()
@@ -175,12 +175,13 @@ struct MenuSmoke {
         precondition(dailyCaption.allSatisfy { $0.blueComponent - $0.redComponent > 0.3 }, "\(dailyCaption)")
         precondition(weeklyCaption.allSatisfy { $0.redComponent - $0.blueComponent > 0.25 }, "\(weeklyCaption)")
         if let path = ProcessInfo.processInfo.environment["AI_USAGE_BAR_SMOKE_PREVIEW"] {
-            let preview = NSImage(size: NSSize(width: 352, height: 120), flipped: false) { rect in
+            let step = ceil((daily + weekly).map { $0.size.width }.max()! * 2) + 14
+            let preview = NSImage(size: NSSize(width: step * 4, height: 120), flipped: false) { rect in
                 NSColor(srgbRed: 0.89, green: 0.89, blue: 0.9, alpha: 1).setFill()
                 rect.fill()
                 for (row, images) in [daily, weekly].enumerated() {
                     for (index, image) in images.enumerated() {
-                        image.draw(in: NSRect(x: CGFloat(8 + index * 88), y: CGFloat(70 - row * 56),
+                        image.draw(in: NSRect(x: 7 + CGFloat(index) * step, y: CGFloat(70 - row * 56),
                                               width: image.size.width * 2, height: image.size.height * 2))
                     }
                 }
