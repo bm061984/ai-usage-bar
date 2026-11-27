@@ -298,13 +298,29 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let weekly = windows.first(where: \.isWeekly) {
             if quota == .weekly {
                 number = "\(isStale ? "~" : "")\(Int(weekly.used.rounded()))%"
-            } else if !isStale, let remaining = workProgress(provider, window: weekly, reading: reading, now: now)?.dayRemainingPercent {
+            } else if !isStale, let remaining = dailyBadgeRemaining(provider, window: weekly, reading: reading, now: now) {
                 let rounded = remaining.rounded()
                 number = remaining < 0 && rounded == 0 ? "−<1%"
                     : "\(rounded.formatted(.number.locale(language.locale).grouping(.never).precision(.fractionLength(0))))%"
             }
         }
         return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, work: work, window: chosen.window)
+    }
+
+    private func dailyBadgeRemaining(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> Double? {
+        if let progress = workProgress(provider, window: window, reading: reading, now: now) {
+            return progress.dayRemainingPercent
+        }
+        // A fresh pre-work reading can show an unstarted plan, but must not seed the workday ledger.
+        let schedule = preferences.workSchedule
+        let calendar = Calendar.current
+        let today = Date(timeIntervalSince1970: now)
+        guard let sample = workSample(window, reading), sample.at <= now,
+              let workStart = schedule.start(on: today, calendar: calendar), sample.at < workStart else { return nil }
+        let dayStart = max(calendar.startOfDay(for: today).timeIntervalSince1970, sample.reset - sample.duration)
+        guard let plan = schedule.budgetToday(used: sample.used, reset: sample.reset, duration: sample.duration,
+                                              from: dayStart, weekendFraction: weekendFraction, calendar: calendar), plan > 0 else { return nil }
+        return 100
     }
 
     private func badgeIcon(_ selected: [Badge]) -> NSImage {
@@ -691,7 +707,7 @@ extension MenuBar {
             now = opening.timeIntervalSince1970 + elapsed
             if let used {
                 let reading = Reading(windows: [
-                    .init(kind: "primary", used: 65, resetEpoch: opening.timeIntervalSince1970 + 3600, resetText: nil, durationMins: 300),
+                    .init(kind: "primary", used: 65, resetEpoch: now + 3600, resetText: nil, durationMins: 300),
                     .init(kind: "secondary", used: used, resetEpoch: reset, resetText: nil, durationMins: 10080),
                 ], measuredAt: now, errorCode: nil, resetCredits: nil)
                 delegate.successes[.codex] = reading

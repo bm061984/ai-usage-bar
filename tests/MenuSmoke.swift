@@ -54,10 +54,14 @@ struct MenuSmoke {
         func expect(_ text: String) {
             precondition(button.toolTip?.contains(text) == true, "Expected \(text), got \(button.toolTip ?? "nothing")")
         }
-        show(0, 20)
+        show(-600, 20)
         expect("Weekly quota used: 20%") // Not the more heavily used five-hour window.
         select(display().item(withTitle: "Daily only")!)
         precondition(MenuPreferences(storage: storage).badgeMode == .daily)
+        expect("Daily budget left: 100%") // Before the workday, a fresh reading can establish that today's plan is positive.
+        show(0, nil)
+        expect("Daily budget left: 100%") // No gap while waiting for the first in-hours reading.
+        show(0, 20)
         expect("Daily budget left: 100%")
         show(15, 24)
         expect("Daily budget left: 75%")
@@ -82,6 +86,13 @@ struct MenuSmoke {
         select(display().item(withTitle: "Daily only")!)
         show(1_300, nil)
         expect("Daily budget left: —")
+        let midnight = 15.0 * 3600
+        show(midnight - 60, 40)
+        expect("Daily budget left: -25%")
+        show(midnight + 60, nil)
+        expect("Daily budget left: 100%")
+        show(midnight + 120, 100)
+        expect("Daily budget left: —") // Nothing to allocate when the weekly quota is exhausted.
     }
 
     @MainActor private static func checkBadgePalettes() {
