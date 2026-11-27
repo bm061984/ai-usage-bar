@@ -273,7 +273,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pace: Pace
         var mark: String? = nil
         var quota: BadgeQuota = .weekly
-        var work: WorkSignal = .none
+        var dailyExceeded = false
     }
 
     private func badge(_ provider: Provider, quota: BadgeQuota, now: TimeInterval) -> Badge {
@@ -290,20 +290,21 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }!
         // Don't promise enough quota if any active window has no usable reset time.
         let pace = chosen.pace == .safe && choices.contains(where: { $0.pace == .unknown }) ? .unknown : chosen.pace
-        let work: WorkSignal = isStale ? .none : windows.compactMap {
-            workProgress(provider, window: $0, reading: reading, now: now)?.signal
-        }.max() ?? .none
+        var dailyExceeded = false
         var number = "—"
         if let weekly = windows.first(where: \.isWeekly) {
             let weeklyStale = readingIsStale(provider, reading: reading, now: now)
                 || (weekly.reset(measuredAt: reading.measuredAt) ?? .infinity) <= now
+            if !weeklyStale {
+                dailyExceeded = workProgress(provider, window: weekly, reading: reading, now: now)?.exceeded == true
+            }
             if quota == .weekly {
                 number = "\(weeklyStale ? "~" : "")\(Int(weekly.used.rounded()))%"
             } else if !weeklyStale, let remaining = dailyAllowance(provider, window: weekly, reading: reading, now: now)?.normalized {
                 number = dailyPercent(remaining)
             }
         }
-        return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, work: work)
+        return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, dailyExceeded: dailyExceeded)
     }
 
     private func dailyPercent(_ remaining: Double) -> String {
@@ -355,13 +356,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 fill.setFill()
                 outline.fill()
-                if badge.work == .dailyExceeded {
+                if badge.dailyExceeded {
                     NSColor(srgbRed: 1, green: 0.33, blue: 0.35, alpha: 1).setStroke()
                     outline.lineWidth = 2
                     outline.stroke()
-                } else if badge.work == .segmentAhead {
-                    NSColor(srgbRed: 0.40, green: 0.77, blue: 1, alpha: 1).setFill()
-                    NSBezierPath(ovalIn: NSRect(x: x + badgeWidth - 7, y: 13, width: 4, height: 4)).fill()
                 }
                 let caption = badge.mark.map { "\(badge.name.uppercased()) \($0)" } ?? badge.name.uppercased()
                 let title = NSAttributedString(string: caption, attributes: [
@@ -395,7 +393,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let badges = selected.map { badge($0, quota: quota, now: now) }
         let summary = badges.map {
             let base = "\($0.name) — \(metric): \($0.number), \(language.forecast($0.pace))"
-            return workLabel($0.work).map { "\(base), \($0)" } ?? base
+            return $0.dailyExceeded ? "\(base), \(t("Daily budget exceeded", "Дневная норма превышена"))" : base
         }.joined(separator: " · ")
         status.button?.image = badgeIcon(badges)
         status.button?.imagePosition = .imageOnly
@@ -556,13 +554,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return parent
     }
 
-    private func workLabel(_ signal: WorkSignal) -> String? {
-        switch signal {
-        case .none: return nil
-        case .segmentAhead: return t("Current block budget exceeded", "Норма текущего отрезка превышена")
-        case .dailyExceeded: return t("Daily budget exceeded", "Дневная норма превышена")
-        }
-    }
 
     private func allowancePercent(_ value: Double) -> String {
         value > 0 && value < 0.1 ? "<\(percent(0.1))" : percent(value)

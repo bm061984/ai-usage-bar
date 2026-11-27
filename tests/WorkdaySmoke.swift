@@ -20,20 +20,27 @@ struct WorkdaySmoke {
         }
         precondition(sample(-0.1, used: 0) == nil)
         let opening = sample(0, used: 0)!
-        precondition(opening.segment?.index == 1 && opening.segment?.end == start + delta(2.5))
+        precondition(opening.dayRemainingPercent == 100)
         precondition(abs(opening.dayLimit - 100 / 5.6) < 0.0001)
-        precondition(sample(1, used: 4)?.signal == WorkSignal.none)
-        precondition(sample(2, used: 5)?.signal == .segmentAhead)
-        let firstBlock = WorkSample(used: 5, at: start + delta(2), reset: reset, duration: 7 * 86_400)
-        let nextBlockWithoutReading = ledger.progress("codex.primary", sample: firstBlock, now: start + delta(2.5), schedule: schedule,
+        precondition(sample(1, used: 4)?.exceeded == false)
+        let morning = sample(2, used: 5)!
+        precondition(!morning.exceeded && abs(morning.dayRemainingPercent! - 72) < 0.0001)
+        let reading = WorkSample(used: 5, at: start + delta(2), reset: reset, duration: 7 * 86_400)
+        let laterWithoutReading = ledger.progress("codex.primary", sample: reading, now: start + delta(2.5), schedule: schedule,
                                                       weekendFraction: 0.3, calendar: calendar)
-        precondition(nextBlockWithoutReading?.signal == WorkSignal.none && nextBlockWithoutReading?.segment == nil)
-        ledger = try JSONDecoder().decode(WorkLedger.self, from: JSONEncoder().encode(ledger))
-        precondition(sample(2.5, used: 5)?.segment?.index == 2)
-        precondition(sample(3, used: 10)?.signal == .segmentAhead)
-        precondition(sample(3.5, used: 20)?.signal == .dailyExceeded)
+        precondition(laterWithoutReading?.dayRemainingPercent == morning.dayRemainingPercent)
+        // A checkpoint saved by the previous version still carries the retired block fields.
+        var saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ledger)) as! [String: Any]
+        var checkpoints = saved["checkpoints"] as! [String: [String: Any]]
+        checkpoints["codex.primary"]?["segmentIndex"] = 1
+        checkpoints["codex.primary"]?["segmentUsed"] = 0
+        saved["checkpoints"] = checkpoints
+        ledger = try JSONDecoder().decode(WorkLedger.self, from: JSONSerialization.data(withJSONObject: saved))
+        precondition(sample(2.5, used: 5)?.dayRemainingPercent == morning.dayRemainingPercent)
+        precondition(sample(3, used: 10)?.exceeded == false)
+        precondition(sample(3.5, used: 20)?.exceeded == true)
         let afterWork = sample(11, used: 21)!
-        precondition(afterWork.signal == .dailyExceeded && afterWork.segment == nil)
+        precondition(afterWork.exceeded && afterWork.dayRemainingPercent! < 0)
         let newReset = start + delta(11.1) + 7 * 86_400
         precondition(sample(11.1, used: 0, resetAt: newReset)?.dayUsed == 0)
         precondition(sample(24, used: 2, resetAt: newReset)?.dayUsed == 0)
@@ -48,7 +55,6 @@ struct WorkdaySmoke {
         let weekendPlan = ledger.progress("grok.weekly", sample: weekend, now: saturday, schedule: schedule,
                                           weekendFraction: 0.3, calendar: calendar)!
         precondition(abs(weekendPlan.dayLimit - 25) < 0.0001)
-        precondition(abs(weekendPlan.segment!.limit - 6.25) < 0.0001)
 
         // Friday to Thursday 02:00: Thursday has no working time before reset.
         let friday = start + 4 * 86_400
