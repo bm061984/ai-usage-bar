@@ -335,7 +335,18 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
         ]
         let numbers = badges.map { NSAttributedString(string: $0.number, attributes: numberAttributes) }
-        let widths = numbers.map { max(36, ceil($0.size().width) + 6) }
+        let titleFont = NSFont.systemFont(ofSize: 6, weight: .bold)
+        let markFont = NSFont.systemFont(ofSize: 9, weight: .heavy)
+        let titles = badges.map { NSAttributedString(string: $0.name.uppercased(), attributes: [
+            .font: titleFont, .foregroundColor: NSColor.white,
+        ]) }
+        let marks = badges.map { badge in badge.mark.map { NSAttributedString(string: $0, attributes: [
+            .font: markFont, .foregroundColor: NSColor.white,
+        ]) } }
+        let captionWidths = zip(titles, marks).map { title, mark in
+            title.size().width + (mark.map { 2 + $0.size().width } ?? 0)
+        }
+        let widths = zip(numbers, captionWidths).map { number, caption in max(36, ceil(max(number.size().width, caption)) + 6) }
         let width = widths.reduce(0, +) + CGFloat((badges.count - 1) * 3)
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { _ in
             var x: CGFloat = 0
@@ -345,27 +356,39 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                            xRadius: 4, yRadius: 4)
                 let fill: NSColor
                 switch (badge.quota, badge.pace) {
-                case (.daily, .safe): fill = NSColor(srgbRed: 0.02, green: 0.47, blue: 0.43, alpha: 1)
-                case (.daily, .close): fill = NSColor(srgbRed: 0.52, green: 0.41, blue: 0.04, alpha: 1)
-                case (.daily, .risk): fill = NSColor(srgbRed: 0.57, green: 0.13, blue: 0.37, alpha: 1)
-                case (.weekly, .safe): fill = NSColor(srgbRed: 0.08, green: 0.42, blue: 0.25, alpha: 1)
-                case (.weekly, .close): fill = NSColor(srgbRed: 0.64, green: 0.29, blue: 0.05, alpha: 1)
-                case (.weekly, .risk): fill = NSColor(srgbRed: 0.66, green: 0.16, blue: 0.20, alpha: 1)
+                case (.daily, .safe): fill = NSColor(srgbRed: 0.00, green: 0.47, blue: 0.44, alpha: 1)
+                case (.daily, .close): fill = NSColor(srgbRed: 0.49, green: 0.38, blue: 0.00, alpha: 1)
+                case (.daily, .risk): fill = NSColor(srgbRed: 0.57, green: 0.13, blue: 0.38, alpha: 1)
+                case (.weekly, .safe): fill = NSColor(srgbRed: 0.25, green: 0.45, blue: 0.02, alpha: 1)
+                case (.weekly, .close): fill = NSColor(srgbRed: 0.64, green: 0.25, blue: 0.04, alpha: 1)
+                case (.weekly, .risk): fill = NSColor(srgbRed: 0.66, green: 0.15, blue: 0.13, alpha: 1)
                 case (_, .unknown): fill = NSColor(srgbRed: 0.32, green: 0.34, blue: 0.37, alpha: 1)
                 }
                 fill.setFill()
                 outline.fill()
+                if badge.mark != nil {
+                    let captionFill = badge.quota == .daily
+                        ? NSColor(srgbRed: 0.07, green: 0.23, blue: 0.52, alpha: 1)
+                        : NSColor(srgbRed: 0.41, green: 0.23, blue: 0.03, alpha: 1)
+                    NSGraphicsContext.saveGraphicsState()
+                    outline.addClip()
+                    captionFill.setFill()
+                    NSRect(x: x, y: 11, width: badgeWidth, height: 9).fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
                 if badge.dailyExceeded {
                     NSColor(srgbRed: 1, green: 0.33, blue: 0.35, alpha: 1).setStroke()
                     outline.lineWidth = 2
                     outline.stroke()
                 }
-                let caption = badge.mark.map { "\(badge.name.uppercased()) \($0)" } ?? badge.name.uppercased()
-                let title = NSAttributedString(string: caption, attributes: [
-                    .font: NSFont.systemFont(ofSize: 6, weight: .bold), .foregroundColor: NSColor.white,
-                ])
+                let title = titles[index]
+                let captionX = x + (badgeWidth - captionWidths[index]) / 2
+                title.draw(at: NSPoint(x: captionX, y: 11))
+                if let mark = marks[index] {
+                    let markY = (11 + (8 - markFont.capHeight) / 2 + markFont.descender).rounded(.down)
+                    mark.draw(at: NSPoint(x: captionX + title.size().width + 2, y: markY))
+                }
                 let number = numbers[index]
-                title.draw(at: NSPoint(x: x + (badgeWidth - title.size().width) / 2, y: 11))
                 number.draw(at: NSPoint(x: x + (badgeWidth - number.size().width) / 2, y: 1))
                 x += badgeWidth + 3
             }

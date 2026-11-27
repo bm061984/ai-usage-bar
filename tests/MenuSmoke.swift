@@ -138,10 +138,11 @@ struct MenuSmoke {
             precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
             return button.image!
         }
-        func background(_ image: NSImage) -> NSColor {
+        func background(_ image: NSImage, caption: Bool = false) -> NSColor {
             let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
             let x = bitmap.pixelsWide * 2 / Int(image.size.width)
-            return bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+            let y = caption ? bitmap.pixelsHigh / 4 : bitmap.pixelsHigh * 3 / 5
+            return bitmap.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
         }
         var weekly = [NSImage]()
         var daily = [NSImage]()
@@ -156,10 +157,10 @@ struct MenuSmoke {
         show(1_300, nil)
         weekly.append(select("Weekly only"))
         daily.append(select("Daily only"))
-        let weeklyColors = weekly.map(background)
-        let dailyColors = daily.map(background)
-        guard dailyColors[0].blueComponent - weeklyColors[0].blueComponent > 0.12 else {
-            print("Safe daily and weekly badges need visibly different green palettes")
+        let weeklyColors = weekly.map { background($0) }
+        let dailyColors = daily.map { background($0) }
+        guard dailyColors[0].blueComponent - weeklyColors[0].blueComponent > 0.3 else {
+            print("Safe daily and weekly badges need more distinct green palettes")
             exit(1)
         }
         for colors in [weeklyColors, dailyColors] {
@@ -169,6 +170,10 @@ struct MenuSmoke {
         }
         precondition(weeklyColors[1] != dailyColors[1] && weeklyColors[2] != dailyColors[2])
         precondition(weeklyColors[3] == dailyColors[3])
+        let dailyCaption = daily.map { background($0, caption: true) }
+        let weeklyCaption = weekly.map { background($0, caption: true) }
+        precondition(dailyCaption.allSatisfy { $0.blueComponent - $0.redComponent > 0.3 }, "\(dailyCaption)")
+        precondition(weeklyCaption.allSatisfy { $0.redComponent - $0.blueComponent > 0.25 }, "\(weeklyCaption)")
         if let path = ProcessInfo.processInfo.environment["AI_USAGE_BAR_SMOKE_PREVIEW"] {
             let preview = NSImage(size: NSSize(width: 352, height: 120), flipped: false) { rect in
                 NSColor(srgbRed: 0.89, green: 0.89, blue: 0.9, alpha: 1).setFill()
