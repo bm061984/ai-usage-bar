@@ -16,6 +16,7 @@ struct MenuSmoke {
                                                "Can still spend today: — of weekly quota", "Daily budget left: —", "Manual resets banked: 1"])
         precondition(settings.items.contains(where: { $0.title == "Launch at Login" }))
         precondition(settings.items.contains(where: { $0.title == "Subscriptions" }))
+        precondition(!settings.items.contains { $0.title.hasPrefix("Workday") })
         guard let display = settings.item(withTitle: "Menu bar display")?.submenu else {
             print("Menu bar display settings are missing")
             exit(1)
@@ -26,6 +27,7 @@ struct MenuSmoke {
         let russian = settings.item(withTitle: "Language")!.submenu!.item(withTitle: "Русский")!
         precondition(NSApp.sendAction(russian.action!, to: russian.target, from: russian))
         precondition(menu.item(withTitle: "Настройки") != nil)
+        precondition(menu.item(withTitle: "Настройки")!.submenu!.items.allSatisfy { !$0.title.hasPrefix("Рабочий день") })
         let provider = menu.item(withTitle: "Настройки")!.submenu!.item(withTitle: "Codex")!
         precondition(NSApp.sendAction(provider.action!, to: provider.target, from: provider))
         precondition(!storage.bool(forKey: "provider.codex"))
@@ -33,11 +35,25 @@ struct MenuSmoke {
         checkBadgeModes(storage: storage)
         checkWeekendPlan(storage: storage)
         checkBadgePalettes()
+        checkWakeRecovery(storage: storage)
         print("Menu smoke passed")
     }
 
     private static func labels(_ view: NSView) -> [String] {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
+    }
+
+    @MainActor private static func checkWakeRecovery(storage: UserDefaults) {
+        let (button, delegate) = wakeSmokeFixture(storage: storage)
+        defer { withExtendedLifetime(delegate) {} }
+        precondition(button.toolTip?.contains("Daily budget left: —") == true)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+        let deadline = Date().addingTimeInterval(3)
+        while button.toolTip?.contains("Daily budget left: 100%") != true, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(button.toolTip?.contains("Daily budget left: 100%") == true,
+                     "Wake must refresh and recover from a transient first poll failure")
     }
 
     @MainActor private static func checkBadgeModes(storage: UserDefaults) {

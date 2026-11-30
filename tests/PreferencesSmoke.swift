@@ -25,9 +25,8 @@ struct PreferencesSmoke {
         preferences.chooseWeekendPercent(50)
         precondition(MenuPreferences(storage: storage).weekendPercent == 50)
         precondition(preferences.workSchedule == WorkSchedule(startHour: 9, hours: 10))
-        preferences.chooseWorkStart(10)
-        preferences.chooseWorkHours(12)
-        preferences.chooseWorkStart(23)
+        storage.set(10, forKey: "workStartHour")
+        storage.set(12, forKey: "workdayHours")
         precondition(MenuPreferences(storage: storage).workSchedule == WorkSchedule(startHour: 10, hours: 12))
 
         precondition(preferences.shouldRegisterAtFirstLaunch(.notRegistered))

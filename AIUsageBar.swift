@@ -64,20 +64,32 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pending: Set<Provider> = []
     private var timer: Timer?
     private var displayTimer: Timer?
+    private var wakeRetry: DispatchWorkItem?
     private var trackingMenu = false
     private let preferences: MenuPreferences
     private let clock: () -> TimeInterval
+    private let readQuota: (Provider) -> Reading
+    private let wakeRetryDelay: TimeInterval
     private lazy var displayEpoch = clock()
     private lazy var language = preferences.language()
     private lazy var workLedger = preferences.workLedger()
     private let loginItem = SMAppService.mainApp
     private let loginLog = Logger(subsystem: "app.aiusagebar.macos", category: "login")
+    private let quotaLog = Logger(subsystem: "app.aiusagebar.macos", category: "quota")
     private var loginChangeFailed = false
 
-    init(preferences: MenuPreferences = MenuPreferences(), clock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
+    init(preferences: MenuPreferences = MenuPreferences(), clock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 },
+         readQuota: @escaping (Provider) -> Reading = read, wakeRetryDelay: TimeInterval = 25) {
         self.preferences = preferences
         self.clock = clock
+        self.readQuota = readQuota
+        self.wakeRetryDelay = wakeRetryDelay
         super.init()
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        wakeRetry?.cancel()
     }
 
     private var installed: Bool {
@@ -96,6 +108,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         status.menu = menu
+        observeWake()
         if installed {
             let state = loginItem.status
             if preferences.shouldRegisterAtFirstLaunch(state) { setLoginItem(true) }
@@ -107,6 +120,38 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refresh()
         }
         scheduleDisplayUpdates()
+    }
+
+    private func observeWake() {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake(_:)),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func didWake(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.refreshAfterWake() }
+    }
+
+    private func refreshAfterWake() {
+        wakeRetry?.cancel()
+        quotaLog.info("System wake: refreshing enabled providers")
+        refresh()
+        // App Server and Grok CLI have bounded reads. Give the first poll time to finish
+        // and the network time to reconnect before retrying only missing/stale readings.
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let now = self.clock()
+            for provider in Provider.allCases where self.isOn(provider) {
+                let reading = self.successes[provider]
+                let weekly = reading?.windows?.first(where: \.isWeekly)
+                if reading == nil || weekly?.reset(measuredAt: reading?.measuredAt) == nil
+                    || reading.map({ self.readingIsStale(provider, reading: $0, now: now) }) == true
+                    || (weekly?.reset(measuredAt: reading?.measuredAt) ?? .infinity) <= now {
+                    self.refresh(provider)
+                }
+            }
+        }
+        wakeRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + wakeRetryDelay, execute: retry)
     }
 
     private func scheduleDisplayUpdates() {
@@ -133,13 +178,14 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh(_ provider: Provider) {
         guard pending.insert(provider).inserted else { return }
         update()
-        DispatchQueue.global(qos: .utility).async {
-            let reading = read(provider)
+        DispatchQueue.global(qos: .utility).async { [readQuota] in
+            let reading = readQuota(provider)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pending.remove(provider)
                 if self.isOn(provider) {
                     if let error = reading.errorCode {
+                        self.quotaLog.warning("Poll failed: \(provider.rawValue, privacy: .public) \(error, privacy: .public)")
                         self.errors[provider] = error
                     } else {
                         self.errors[provider] = nil
@@ -195,17 +241,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         update()
     }
 
-    @objc private func chooseWorkStart(_ sender: NSMenuItem) {
-        preferences.chooseWorkStart(sender.tag)
-        refresh()
-        update()
-    }
-
-    @objc private func chooseWorkHours(_ sender: NSMenuItem) {
-        preferences.chooseWorkHours(sender.tag)
-        refresh()
-        update()
-    }
 
     private func workSample(_ window: Reading.Window, _ reading: Reading) -> WorkSample? {
         guard let at = reading.measuredAt, let reset = window.reset(measuredAt: at), let duration = window.duration,
@@ -514,7 +549,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         displayMenu.addItem(.separator())
         let minutes = preferences.badgeInterval
-        displayMenu.addItem(workPicker(t("Switch every \(minutes) min", "Переключать каждые \(minutes) мин"),
+        displayMenu.addItem(optionPicker(t("Switch every \(minutes) min", "Переключать каждые \(minutes) мин"),
                                        options: MenuPreferences.badgeIntervalOptions, current: minutes,
                                        selector: #selector(chooseBadgeInterval(_:)), title: { t("\($0) min", "\($0) мин") }))
         addSubmenu(t("Menu bar display", "Отображение в строке меню"), displayMenu, to: settings)
@@ -533,18 +568,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         weekendItem.submenu = weekendMenu
         settings.addItem(weekendItem)
 
-        let schedule = preferences.workSchedule
-        let workItem = NSMenuItem(title: t("Workday: \(hour(schedule.startHour)), \(schedule.hours) hr",
-                                          "Рабочий день: \(hour(schedule.startHour)), \(schedule.hours) ч"),
-                                  action: nil, keyEquivalent: "")
-        let workMenu = NSMenu()
-        workMenu.addItem(workPicker(t("Start time", "Начало"), options: WorkSchedule.startOptions,
-                                   current: schedule.startHour, selector: #selector(chooseWorkStart(_:)), title: hour))
-        workMenu.addItem(workPicker(t("Duration", "Длительность"), options: WorkSchedule.durationOptions,
-                                   current: schedule.hours, selector: #selector(chooseWorkHours(_:)),
-                                   title: { t("\($0) hr", "\($0) ч") }))
-        workItem.submenu = workMenu
-        settings.addItem(workItem)
 
         let state = loginItem.status
         let login = action(t("Launch at Login", "Запускать при входе в macOS"), selector: #selector(toggleLoginItem), in: settings)
@@ -560,9 +583,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return settings
     }
 
-    private func hour(_ value: Int) -> String { String(format: "%02d:00", value) }
-
-    private func workPicker(_ name: String, options: [Int], current: Int, selector: Selector,
+    private func optionPicker(_ name: String, options: [Int], current: Int, selector: Selector,
                             title: (Int) -> String) -> NSMenuItem {
         let parent = NSMenuItem(title: name, action: nil, keyEquivalent: "")
         let submenu = NSMenu()
@@ -588,6 +609,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 #if MENU_SMOKE
+@MainActor func wakeSmokeFixture(storage: UserDefaults) -> (NSStatusBarButton, AnyObject) {
+    MenuBar.wakeSmokeFixture(storage: storage)
+}
+
 @MainActor func menuSmokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
     MenuBar.smokeFixture(storage: storage)
 }
@@ -597,6 +622,28 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 extension MenuBar {
+    fileprivate static func wakeSmokeFixture(storage: UserDefaults) -> (NSStatusBarButton, AnyObject) {
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 10))!.timeIntervalSince1970
+        let reset = now + 4 * 86_400
+        let fresh = Reading(windows: [.init(kind: "primary", used: 20, resetEpoch: reset, resetText: nil, durationMins: 10080)],
+                            measuredAt: now, errorCode: nil, resetCredits: nil)
+        var attempts = 0
+        let preferences = MenuPreferences(storage: storage)
+        let delegate = MenuBar(preferences: preferences, clock: { now }, readQuota: { _ in
+            attempts += 1
+            return attempts == 1 ? Reading(windows: nil, measuredAt: nil, errorCode: "no_data", resetCredits: nil) : fresh
+        }, wakeRetryDelay: 0.2)
+        delegate.language = .en
+        preferences.chooseBadgeMode(.daily)
+        storage.removeObject(forKey: "workUsageCheckpoint")
+        storage.set(true, forKey: Provider.codex.key)
+        delegate.successes[.codex] = Reading(windows: fresh.windows, measuredAt: now - 7200, errorCode: nil, resetCredits: nil)
+        delegate.observeWake()
+        delegate.update()
+        return (delegate.status.button!, delegate)
+    }
+
     fileprivate static func smokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage))
         delegate.language = .en

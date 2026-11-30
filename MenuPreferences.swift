@@ -66,6 +66,7 @@ struct MenuPreferences {
         storage.set(value, forKey: "weekendPercent")
     }
 
+    // Keep existing allocations and checkpoints stable after retiring the schedule controls.
     var workSchedule: WorkSchedule {
         let start = storage.integer(forKey: "workStartHour")
         let hours = storage.integer(forKey: "workdayHours")
@@ -73,15 +74,6 @@ struct MenuPreferences {
                             hours: WorkSchedule.durationOptions.contains(hours) ? hours : 10)
     }
 
-    func chooseWorkStart(_ value: Int) {
-        guard WorkSchedule.startOptions.contains(value) else { return }
-        storage.set(value, forKey: "workStartHour")
-    }
-
-    func chooseWorkHours(_ value: Int) {
-        guard WorkSchedule.durationOptions.contains(value) else { return }
-        storage.set(value, forKey: "workdayHours")
-    }
 
     func workLedger() -> WorkLedger {
         guard let data = storage.data(forKey: "workUsageCheckpoint") else { return WorkLedger() }
