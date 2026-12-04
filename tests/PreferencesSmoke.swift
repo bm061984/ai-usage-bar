@@ -7,6 +7,15 @@ struct PreferencesSmoke {
         let storage = UserDefaults(suiteName: domain)!
         defer { storage.removePersistentDomain(forName: domain) }
         let preferences = MenuPreferences(storage: storage)
+        let inherited = ["HTTPS_PROXY": "http://127.0.0.1:1188", "http_proxy": "http://127.0.0.1:1188",
+                         "NO_PROXY": "chatgpt.com", "PATH": "/usr/bin"]
+        precondition(preferences.quotaEnvironment(for: "codex", inherited: inherited) == inherited)
+        storage.set("http://127.0.0.1:12087", forKey: "networkRoute.codex")
+        storage.set("direct", forKey: "networkRoute.grok")
+        let codex = preferences.quotaEnvironment(for: "codex", inherited: inherited)
+        precondition(codex["HTTPS_PROXY"] == "http://127.0.0.1:12087")
+        precondition(codex["http_proxy"] == codex["HTTPS_PROXY"] && codex["NO_PROXY"] == nil)
+        precondition(preferences.quotaEnvironment(for: "grok", inherited: inherited) == ["PATH": "/usr/bin"])
         precondition(preferences.language(preferred: ["ru-RU"]) == .ru)
         precondition(preferences.language(preferred: ["de-DE"]) == .en)
         preferences.choose(.en)

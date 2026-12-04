@@ -12,6 +12,18 @@ enum BadgeMode: String, CaseIterable {
 struct MenuPreferences {
     var storage: UserDefaults = .standard
 
+    func quotaEnvironment(for provider: String, inherited: [String: String]) -> [String: String] {
+        guard let route = storage.string(forKey: "networkRoute.\(provider)"), !route.isEmpty else { return inherited }
+        var environment = inherited
+        let proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+        for key in proxyKeys {
+            environment[key] = route == "direct" ? nil : route
+        }
+        environment["NO_PROXY"] = nil
+        environment["no_proxy"] = nil
+        return environment
+    }
+
     func language(preferred: [String] = Locale.preferredLanguages) -> InterfaceLanguage {
         if let value = storage.string(forKey: "interfaceLanguage"), let language = InterfaceLanguage(rawValue: value) {
             return language

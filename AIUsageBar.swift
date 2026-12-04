@@ -47,6 +47,7 @@ private func read(_ provider: Provider) -> Reading {
     let pipe = Pipe()
     task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
     task.arguments = [helper.path, provider.rawValue]
+    task.environment = MenuPreferences().quotaEnvironment(for: provider.rawValue, inherited: ProcessInfo.processInfo.environment)
     task.standardOutput = pipe
     task.standardError = FileHandle.nullDevice
     do { try task.run() } catch { return failure }

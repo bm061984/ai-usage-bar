@@ -55,6 +55,15 @@
 
 ## Проверка и разработка
 
+Маршрут запроса лимитов можно задать отдельно для каждой подписки. Например, чтобы Codex использовал запущенный резерв Netbar, а Grok подключался напрямую:
+
+```bash
+defaults write app.aiusagebar.macos networkRoute.codex -string http://127.0.0.1:12087
+defaults write app.aiusagebar.macos networkRoute.grok -string direct
+```
+
+Для возврата к наследуемым настройкам сети удалите соответствующий ключ через `defaults delete app.aiusagebar.macos networkRoute.codex` или `networkRoute.grok`. Эти параметры применяются только к дочерним процессам проверки лимитов.
+
 - `make test` — локальные проверки парсеров, бюджета, настроек и структуры меню; smoke вызывает действия выбора языка и отключения подписки через AppKit на изолированных данных, без запросов в сеть.
 - `/usr/bin/python3 usage.py codex` и `/usr/bin/python3 usage.py grok` — проверка живых источников отдельно от UI. Печатают окна лимита, сведения о запасе сбросов (если источник их отдаёт), время замера или код ошибки.
 - `make build` — собрать `build/AI Usage Bar.app`, локально подписанный ad hoc.
