@@ -2,7 +2,7 @@ import Foundation
 
 struct WorkSchedule: Codable, Equatable {
     static let startOptions = Array(6...12)
-    static let durationOptions = [8, 10, 12]
+    static let durationOptions = [8, 10, 12, 13]
 
     let startHour: Int
     let hours: Int

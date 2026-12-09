@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extend the default quota planning hours to 09:00–22:00 local time.
+
 - Keep separate weekly graphs and daily budget checkpoints for Codex accounts.
 
 - Show weekly planned and observed quota usage for Codex and Grok directly in the menu.

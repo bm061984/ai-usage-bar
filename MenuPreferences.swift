@@ -78,12 +78,12 @@ struct MenuPreferences {
         storage.set(value, forKey: "weekendPercent")
     }
 
-    // Keep existing allocations and checkpoints stable after retiring the schedule controls.
+    // Keep honoring schedules saved before the controls were retired.
     var workSchedule: WorkSchedule {
         let start = storage.integer(forKey: "workStartHour")
         let hours = storage.integer(forKey: "workdayHours")
         return WorkSchedule(startHour: WorkSchedule.startOptions.contains(start) ? start : 9,
-                            hours: WorkSchedule.durationOptions.contains(hours) ? hours : 10)
+                            hours: WorkSchedule.durationOptions.contains(hours) ? hours : 13)
     }
 
 
