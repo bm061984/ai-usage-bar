@@ -32,6 +32,7 @@ private struct Reading: Decodable {
     let measuredAt: TimeInterval?
     let errorCode: String?
     let resetCredits: ResetCredits?
+    let accountKey: String?
 
     struct ResetCredits: Decodable {
         let availableCount: Int
@@ -41,7 +42,7 @@ private struct Reading: Decodable {
 }
 
 private func read(_ provider: Provider) -> Reading {
-    let failure = Reading(windows: nil, measuredAt: nil, errorCode: "read_failed", resetCredits: nil)
+    let failure = Reading(windows: nil, measuredAt: nil, errorCode: "read_failed", resetCredits: nil, accountKey: nil)
     guard let helper = Bundle.main.url(forResource: "usage", withExtension: "py") else { return failure }
     let task = Process()
     let pipe = Pipe()
@@ -74,6 +75,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var displayEpoch = clock()
     private lazy var language = preferences.language()
     private lazy var workLedger = preferences.workLedger()
+    private lazy var weeklyUsage: [String: WeeklyUsage] = {
+        guard let data = preferences.storage.data(forKey: "weeklyUsageHistory") else { return [:] }
+        return (try? JSONDecoder().decode([String: WeeklyUsage].self, from: data)) ?? [:]
+    }()
     private let loginItem = SMAppService.mainApp
     private let loginLog = Logger(subsystem: "app.aiusagebar.macos", category: "login")
     private let quotaLog = Logger(subsystem: "app.aiusagebar.macos", category: "quota")
@@ -188,6 +193,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let error = reading.errorCode {
                         self.quotaLog.warning("Poll failed: \(provider.rawValue, privacy: .public) \(error, privacy: .public)")
                         self.errors[provider] = error
+                        if provider == .codex,
+                           reading.accountKey == nil || reading.accountKey != self.successes[provider]?.accountKey {
+                            self.successes[provider] = nil
+                        }
                     } else {
                         self.errors[provider] = nil
                         self.successes[provider] = reading
@@ -249,17 +258,35 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return WorkSample(used: window.used, at: at, reset: reset, duration: duration)
     }
 
+    private func historyKey(_ provider: Provider, reading: Reading?) -> String? {
+        switch provider {
+        case .codex: return reading?.accountKey.map { "codex.\($0)" }
+        case .grok: return provider.rawValue
+        }
+    }
+
     private func observeWork(_ provider: Provider, reading: Reading) {
+        guard let key = historyKey(provider, reading: reading) else { return }
         for window in reading.windows ?? [] {
             guard let sample = workSample(window, reading) else { continue }
-            workLedger.observe("\(provider.rawValue).\(window.kind)", sample: sample, schedule: preferences.workSchedule)
+            workLedger.observe("\(key).\(window.kind)", sample: sample, schedule: preferences.workSchedule)
         }
         preferences.storeWorkLedger(workLedger)
+        if let weekly = reading.windows?.first(where: \.isWeekly), let sample = workSample(weekly, reading) {
+            weeklyUsage[key, default: WeeklyUsage(reset: sample.reset)].observe(sample)
+            storeWeeklyUsage()
+        }
+    }
+
+    private func storeWeeklyUsage() {
+        if let data = try? JSONEncoder().encode(weeklyUsage) {
+            preferences.storage.set(data, forKey: "weeklyUsageHistory")
+        }
     }
 
     private func workProgress(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> WorkProgress? {
-        guard let sample = workSample(window, reading) else { return nil }
-        return workLedger.progress("\(provider.rawValue).\(window.kind)", sample: sample, now: now,
+        guard let key = historyKey(provider, reading: reading), let sample = workSample(window, reading) else { return nil }
+        return workLedger.progress("\(key).\(window.kind)", sample: sample, now: now,
                                    schedule: preferences.workSchedule, weekendFraction: weekendFraction)
     }
 
@@ -351,6 +378,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func dailyAllowance(_ provider: Provider, window: Reading.Window, reading: Reading,
                                 now: TimeInterval) -> (spendable: Double, normalized: Double?, plan: Double)? {
+        guard historyKey(provider, reading: reading) != nil else { return nil }
         if let progress = workProgress(provider, window: window, reading: reading, now: now) {
             return (progress.dayRemaining, progress.dayRemainingPercent, progress.dayLimit)
         }
@@ -517,6 +545,13 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         card.addText(t("Can still spend today: \(spendable) of weekly quota", "Сегодня можно потратить ещё: \(spendable) недельного лимита") + planNote)
         card.addText(t("Daily budget left: \(dailyLeft)", "Остаток дневной нормы: \(dailyLeft)"))
         card.addText(t("Manual resets banked: \(resets)", "Ручных сбросов в запасе: \(resets)"))
+        if let reading = successes[provider], let key = historyKey(provider, reading: reading),
+           let weekly = reading.windows?.first(where: \.isWeekly),
+           let reset = weekly.reset(measuredAt: reading.measuredAt), reset > now,
+           let usage = weeklyUsage[key], abs(usage.reset - reset) <= 60, !usage.points.isEmpty {
+            let plan = preferences.workSchedule.weeklyPlan(endingAt: usage.reset, weekendFraction: weekendFraction)
+            card.addChart(plan: plan, usage: usage, language: language)
+        }
         return card
     }
 
@@ -619,7 +654,12 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 @MainActor func badgeSmokeFixture(storage: UserDefaults, openingDay: Int = 23) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
-    MenuBar.badgeSmokeFixture(storage: storage, openingDay: openingDay)
+    let (menu, button, show) = MenuBar.badgeSmokeFixture(storage: storage, openingDay: openingDay)
+    return (menu, button, { elapsed, used in show(elapsed, used, "smoke") })
+}
+
+@MainActor func accountSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?, String?) -> Void) {
+    MenuBar.badgeSmokeFixture(storage: storage, openingDay: 23)
 }
 
 extension MenuBar {
@@ -628,18 +668,18 @@ extension MenuBar {
         let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 10))!.timeIntervalSince1970
         let reset = now + 4 * 86_400
         let fresh = Reading(windows: [.init(kind: "primary", used: 20, resetEpoch: reset, resetText: nil, durationMins: 10080)],
-                            measuredAt: now, errorCode: nil, resetCredits: nil)
+                            measuredAt: now, errorCode: nil, resetCredits: nil, accountKey: "smoke")
         var attempts = 0
         let preferences = MenuPreferences(storage: storage)
         let delegate = MenuBar(preferences: preferences, clock: { now }, readQuota: { _ in
             attempts += 1
-            return attempts == 1 ? Reading(windows: nil, measuredAt: nil, errorCode: "no_data", resetCredits: nil) : fresh
+            return attempts == 1 ? Reading(windows: nil, measuredAt: nil, errorCode: "no_data", resetCredits: nil, accountKey: nil) : fresh
         }, wakeRetryDelay: 0.2)
         delegate.language = .en
         preferences.chooseBadgeMode(.daily)
         storage.removeObject(forKey: "workUsageCheckpoint")
         storage.set(true, forKey: Provider.codex.key)
-        delegate.successes[.codex] = Reading(windows: fresh.windows, measuredAt: now - 7200, errorCode: nil, resetCredits: nil)
+        delegate.successes[.codex] = Reading(windows: fresh.windows, measuredAt: now - 7200, errorCode: nil, resetCredits: nil, accountKey: nil)
         delegate.observeWake()
         delegate.update()
         return (delegate.status.button!, delegate)
@@ -653,12 +693,12 @@ extension MenuBar {
         delegate.successes[.codex] = Reading(windows: [.init(kind: "primary", used: 65, resetEpoch: now + 3600,
                                                           resetText: nil, durationMins: 300)],
                                              measuredAt: now, errorCode: nil,
-                                             resetCredits: .init(availableCount: 1, deadlines: [now + 7200], noExpiryCount: 0))
+                                             resetCredits: .init(availableCount: 1, deadlines: [now + 7200], noExpiryCount: 0), accountKey: "smoke")
         delegate.update()
         return (delegate.menu, delegate)
     }
 
-    fileprivate static func badgeSmokeFixture(storage: UserDefaults, openingDay: Int) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
+    fileprivate static func badgeSmokeFixture(storage: UserDefaults, openingDay: Int) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?, String?) -> Void) {
         let calendar = Calendar.current
         let opening = calendar.date(from: DateComponents(year: 2026, month: 11, day: openingDay, hour: 9))!
         let reset = calendar.date(byAdding: .day, value: 5, to: calendar.startOfDay(for: opening))!.timeIntervalSince1970
@@ -666,13 +706,13 @@ extension MenuBar {
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage), clock: { now })
         delegate.language = .en
         storage.set(true, forKey: Provider.codex.key)
-        return (delegate.menu, delegate.status.button!, { elapsed, used in
+        return (delegate.menu, delegate.status.button!, { elapsed, used, accountKey in
             now = opening.timeIntervalSince1970 + elapsed
             if let used {
                 let reading = Reading(windows: [
                     .init(kind: "primary", used: 65, resetEpoch: now + 3600, resetText: nil, durationMins: 300),
                     .init(kind: "secondary", used: used, resetEpoch: reset, resetText: nil, durationMins: 10080),
-                ], measuredAt: now, errorCode: nil, resetCredits: nil)
+                ], measuredAt: now, errorCode: nil, resetCredits: nil, accountKey: accountKey)
                 delegate.successes[.codex] = reading
                 delegate.observeWork(.codex, reading: reading)
             }

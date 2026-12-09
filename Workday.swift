@@ -20,24 +20,48 @@ struct WorkSchedule: Codable, Equatable {
                      weekendFraction: Double, calendar: Calendar = .current) -> Double? {
         guard let reset, let duration, Pace.usesDailyBudget(duration), reset > from, reset - from <= duration + 60,
               (0...100).contains(used), (0...1).contains(weekendFraction) else { return nil }
+        let segments = workSegments(from: from, to: reset, weekendFraction: weekendFraction, calendar: calendar)
+        let total = segments.reduce(0) { $0 + $1.weight }
+        let dayEnd = calendar.dateInterval(of: .day, for: Date(timeIntervalSince1970: from))?.end.timeIntervalSince1970 ?? from
+        let today = segments.prefix { $0.start < dayEnd }.reduce(0) { $0 + $1.weight }
+        return total > 0 ? (100 - used) * min(1, today / total) : 0
+    }
+
+    private func workSegments(from: TimeInterval, to: TimeInterval, weekendFraction: Double,
+                              calendar: Calendar) -> [(start: TimeInterval, end: TimeInterval, weight: Double)] {
+        var segments: [(start: TimeInterval, end: TimeInterval, weight: Double)] = []
         var cursor = calendar.startOfDay(for: Date(timeIntervalSince1970: from))
-        var total = 0.0
-        var today = 0.0
-        var first = true
         let workSeconds = Double(hours * 3600)
-        while cursor.timeIntervalSince1970 < reset,
+        while cursor.timeIntervalSince1970 < to,
               let day = calendar.dateInterval(of: .day, for: cursor), day.end > cursor {
             if let start = start(on: cursor, calendar: calendar) {
-                let elapsed = max(0, min(reset, day.end.timeIntervalSince1970, start + workSeconds) - max(from, start))
-                let weight = Self.isWeekend(cursor, calendar: calendar) ? weekendFraction : 1
-                let share = weight * elapsed / workSeconds
-                total += share
-                if first { today = share }
+                let lower = max(from, start)
+                let upper = min(to, day.end.timeIntervalSince1970, start + workSeconds)
+                let rate = Self.isWeekend(cursor, calendar: calendar) ? weekendFraction : 1
+                if upper > lower && rate > 0 {
+                    segments.append((lower, upper, rate * (upper - lower) / workSeconds))
+                }
             }
-            first = false
             cursor = day.end
         }
-        return total > 0 ? (100 - used) * min(1, today / total) : 0
+        return segments
+    }
+
+    func weeklyPlan(endingAt reset: TimeInterval, weekendFraction: Double,
+                    calendar: Calendar = .current) -> [QuotaPoint] {
+        let start = reset - WeeklyUsage.duration
+        let segments = workSegments(from: start, to: reset, weekendFraction: weekendFraction, calendar: calendar)
+        let total = segments.reduce(0) { $0 + $1.weight }
+        guard total > 0 else { return [] }
+        var plan = [QuotaPoint(at: start, used: 0)]
+        var cumulative = 0.0
+        for segment in segments {
+            plan.append(QuotaPoint(at: segment.start, used: cumulative / total * 100))
+            cumulative += segment.weight
+            plan.append(QuotaPoint(at: segment.end, used: cumulative / total * 100))
+        }
+        plan.append(QuotaPoint(at: reset, used: 100))
+        return plan
     }
 }
 
@@ -123,5 +147,37 @@ struct WorkLedger: Codable {
                                                   weekendFraction: weekendFraction, calendar: calendar) else { return nil }
         return WorkProgress(baselineAt: checkpoint.baselineAt, dayUsed: max(0, sample.used - checkpoint.baselineUsed),
                             dayLimit: dayLimit, windowRemaining: 100 - sample.used)
+    }
+}
+
+
+struct QuotaPoint: Codable {
+    let at: TimeInterval
+    let used: Double
+}
+
+struct WeeklyUsage: Codable {
+    static let duration: TimeInterval = 7 * 86_400
+    private(set) var reset: TimeInterval
+    private(set) var points: [QuotaPoint] = []
+
+    init(reset: TimeInterval) {
+        self.reset = reset
+    }
+
+    mutating func observe(_ sample: WorkSample) {
+        guard sample.duration == Self.duration, (0...100).contains(sample.used),
+              sample.at >= sample.reset - Self.duration, sample.at < sample.reset else { return }
+        if let latest = points.last {
+            guard sample.at > latest.at else { return }
+            if abs(reset - sample.reset) > 60 || sample.at >= reset {
+                points.removeAll()
+            } else if sample.reset > reset {
+                points.removeAll { $0.at < sample.reset - Self.duration }
+            }
+        }
+        reset = sample.reset
+        points.append(QuotaPoint(at: sample.at, used: sample.used))
+        if points.count > 4096 { points.removeFirst(points.count - 4096) }
     }
 }

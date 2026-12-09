@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,24 @@ def stop(process):
             process.wait()
 
 
+def codex_identity(result):
+    account = dictionary(result.get("account"))
+    email = account.get("email")
+    workspace = account.get("workspaceName")
+    if account.get("type") != "chatgpt" or not isinstance(email, str) or not email.strip():
+        return None
+    if workspace is not None and not isinstance(workspace, str):
+        return None
+    return email.strip().casefold(), workspace
+
+
+def codex_account_key(identity, snapshot):
+    account_id = snapshot.get("accountId")
+    if identity is None or not isinstance(account_id, str) or not account_id.strip():
+        return None
+    key_data = json.dumps([identity[0], account_id], ensure_ascii=True)
+    return hashlib.sha256(key_data.encode()).hexdigest()
+
 def codex_limit(binary, env, cwd):
     with subprocess.Popen([binary, "app-server", "--listen", "stdio://"], env=env, cwd=cwd,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
@@ -118,6 +137,8 @@ def codex_limit(binary, env, cwd):
 
         deadline = time.monotonic() + 12
         pending = b""
+        identity = None
+        snapshot = {}
         try:
             send({"id": 1, "method": "initialize", "params": {
                 "clientInfo": {"name": "ai_usage_bar", "version": "0.2.0"}}})
@@ -138,12 +159,21 @@ def codex_limit(binary, env, cwd):
                         continue
                     if message.get("id") == 1 and "result" in message:
                         send({"method": "initialized"})
-                        send({"id": 2, "method": "account/rateLimits/read"})
+                        send({"id": 2, "method": "account/read", "params": {"refreshToken": False}})
                     elif message.get("id") == 2:
-                        return dictionary(message.get("result"))
+                        identity = codex_identity(dictionary(message.get("result")))
+                        send({"id": 3, "method": "account/rateLimits/read"})
+                    elif message.get("id") == 3:
+                        snapshot = dictionary(message.get("result"))
+                        send({"id": 4, "method": "account/read", "params": {"refreshToken": False}})
+                    elif message.get("id") == 4:
+                        account = dictionary(message.get("result"))
+                        if identity != codex_identity(account):
+                            raise Unavailable("account_changed")
+                        return snapshot, codex_account_key(identity, snapshot)
         finally:
             stop(proc)
-    return {}
+    return {}, None
 
 
 TERMINAL_REPLIES = {b"\x1b[6n": b"\x1b[1;1R", b"\x1b[c": b"\x1b[?1;2c", b"\x1b[>c": b"\x1b[>0;95;0c"}
@@ -214,22 +244,23 @@ def grok_limit(binary, env, cwd):
 
 
 def main(provider):
+    account_key = None
     try:
         binary, env = executable(provider)
         credits = None
         # No client repo, worktree, or project prompt is involved in polling.
         if provider == "codex":
             with tempfile.TemporaryDirectory(prefix="ai-usage-bar-") as cwd:
-                snapshot = codex_limit(binary, env, cwd)
+                snapshot, account_key = codex_limit(binary, env, cwd)
             rows = codex_windows(snapshot)
             credits = codex_reset_credits(snapshot)
         else:
             rows = grok_limit(binary, env, Path.home())
         if not rows and credits is None:
             raise Unavailable("no_data")
-        result = {"windows": rows, "measuredAt": time.time(), "resetCredits": credits}
+        result = {"windows": rows, "measuredAt": time.time(), "resetCredits": credits, "accountKey": account_key}
     except Unavailable as exc:
-        result = {"errorCode": str(exc)}
+        result = {"errorCode": str(exc), "accountKey": account_key}
     except OSError:
         result = {"errorCode": "read_failed"}
     print(json.dumps(result, ensure_ascii=True, allow_nan=False))

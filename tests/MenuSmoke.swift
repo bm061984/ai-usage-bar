@@ -34,9 +34,50 @@ struct MenuSmoke {
         precondition(menu.items.allSatisfy { $0.view == nil })
         checkBadgeModes(storage: storage)
         checkWeekendPlan(storage: storage)
+        checkAccountHistory()
         checkBadgePalettes()
         checkWakeRecovery(storage: storage)
         print("Menu smoke passed")
+    }
+
+    @MainActor private static func checkAccountHistory() {
+        let domain = "app.aiusagebar.account-smoke.\(UUID().uuidString)"
+        let storage = UserDefaults(suiteName: domain)!
+        defer { storage.removePersistentDomain(forName: domain) }
+        let (menu, _, show) = accountSmokeFixture(storage: storage)
+        func overview() -> [String] { labels(menu.items[0].view!) }
+        func chartValue(_ view: NSView) -> String? {
+            if view.accessibilityLabel() == "Weekly quota used, plan and actual" {
+                return view.accessibilityValue() as? String
+            }
+            return view.subviews.lazy.compactMap(chartValue).first
+        }
+        func displayedActual() -> String? { chartValue(menu.items[0].view!) }
+
+        // Two accounts share exactly the same weekly reset time.
+        show(0, 20, "first")
+        show(60, 25, "first")
+        precondition(overview().contains("Daily budget left: 69%"))
+        precondition(displayedActual() == "25.0%")
+        show(120, 40, "second")
+        precondition(overview()[1].hasPrefix("Weekly quota left: 60%"))
+        precondition(overview().contains("Daily budget left: 100%"))
+        precondition(displayedActual() == "40.0%")
+        show(180, 26, "first")
+        precondition(overview()[1].hasPrefix("Weekly quota left: 74%"))
+        precondition(overview().contains("Daily budget left: 63%"))
+        precondition(displayedActual() == "26.0%")
+        show(240, 33, nil)
+        precondition(overview()[1].hasPrefix("Weekly quota left: 67%"))
+        precondition(overview().contains("Daily budget left: —"))
+
+        precondition(displayedActual() == nil)
+
+        let data = storage.data(forKey: "weeklyUsageHistory")!
+        let history = try! JSONDecoder().decode([String: WeeklyUsage].self, from: data)
+        precondition(history["codex.first"]?.points.map(\.used) == [20, 25, 26])
+        precondition(history["codex.second"]?.points.map(\.used) == [40])
+        precondition(history.count == 2)
     }
 
     private static func labels(_ view: NSView) -> [String] {

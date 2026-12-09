@@ -9,6 +9,26 @@ struct WorkdaySmoke {
         let start = midnight.addingTimeInterval(9 * 3600).timeIntervalSince1970
         let schedule = WorkSchedule(startHour: 9, hours: 10)
         let reset = midnight.timeIntervalSince1970 + 7 * 86_400
+        let plan = schedule.weeklyPlan(endingAt: reset, weekendFraction: 0.3, calendar: calendar)
+        precondition(plan.first?.used == 0 && plan.last?.used == 100)
+        let fridayEnd = start + 4 * 86_400 + 10 * 3600
+        let saturdayEnd = fridayEnd + 86_400
+        let fridayPlan = plan.first { $0.at == fridayEnd }!.used
+        let saturdayPlan = plan.first { $0.at == saturdayEnd }!.used
+        precondition(abs(fridayPlan - 500 / 5.6) < 0.0001)
+        precondition(abs(saturdayPlan - fridayPlan - 30 / 5.6) < 0.0001)
+
+        var history = WeeklyUsage(reset: reset)
+        history.observe(WorkSample(used: 15, at: start, reset: reset, duration: WeeklyUsage.duration))
+        history.observe(WorkSample(used: 17, at: start + 900, reset: reset + 1, duration: WeeklyUsage.duration))
+        history.observe(WorkSample(used: 99, at: start, reset: reset, duration: WeeklyUsage.duration))
+        history = try JSONDecoder().decode(WeeklyUsage.self, from: JSONEncoder().encode(history))
+        precondition(history.points.map(\.used) == [15, 17])
+        history.observe(WorkSample(used: 1, at: start + 1800, reset: reset, duration: WeeklyUsage.duration))
+        precondition(history.points.map(\.used) == [15, 17, 1])
+        history.observe(WorkSample(used: 2, at: reset + 60, reset: reset + WeeklyUsage.duration, duration: WeeklyUsage.duration))
+        precondition(history.reset == reset + WeeklyUsage.duration && history.points.map(\.used) == [2])
+
         var ledger = WorkLedger()
         func delta(_ hours: Double) -> TimeInterval { hours * 3600 }
         func sample(_ hours: Double, used: Double, resetAt: TimeInterval? = nil) -> WorkProgress? {

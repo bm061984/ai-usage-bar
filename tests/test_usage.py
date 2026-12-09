@@ -20,6 +20,22 @@ class CodexLimitsTest(unittest.TestCase):
                                                             "secondary": {"usedPercent": -1}}}), [])
 
 
+class CodexAccountTest(unittest.TestCase):
+    def test_identity_separates_accounts_and_named_workspaces(self):
+        def key(email, workspace=None, plan="pro", account_id="one"):
+            identity = usage.codex_identity({"account": {"type": "chatgpt", "email": email,
+                                                          "workspaceName": workspace, "planType": plan}})
+            return usage.codex_account_key(identity, {"accountId": account_id})
+
+        self.assertEqual(key(" USER@example.com "), key("user@example.com", plan="plus"))
+        self.assertNotEqual(key("user@example.com"), key("other@example.com"))
+        self.assertEqual(key("user@example.com", "Work"), key("user@example.com", "Renamed"))
+        self.assertNotEqual(key("user@example.com", "Work"), key("user@example.com", "Work", account_id="two"))
+        self.assertIsNone(key(None))
+        self.assertIsNone(key("user@example.com", account_id=None))
+        self.assertIsNone(usage.codex_identity({"account": {"type": "apiKey"}}))
+
+
 class GrokUsageTest(unittest.TestCase):
     def test_ansi_rendered_weekly_limit(self):
         raw = "\x1b[2K Weekly limit (SuperGrok)││\x1b[32m██░░\x1b[0m5%││Resets: December 2, 23:10│"

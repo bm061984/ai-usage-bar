@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep separate weekly graphs and daily budget checkpoints for Codex accounts.
+
+- Show weekly planned and observed quota usage for Codex and Grok directly in the menu.
+
 - Refresh quota readings on macOS wake, with one delayed retry if a provider still has no current reading.
 - Remove the Workday settings submenu without changing existing quota allocations.
 
