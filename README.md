@@ -40,7 +40,7 @@ The forecast uses the average usage rate in the current window. For windows of a
 
 The small marker at the upper edge of the percent sign is **blue** in daily mode and **ochre** in weekly mode. The background behind the number shows the forecast. When both providers are enabled, Codex appears on the left and Grok on the right. Their names appear in the menu and tooltip.
 
-The forecast is linear and changes when usage accelerates. The app refreshes every 15 minutes, when a provider is enabled, when you choose **Refresh**, and when the Mac wakes. If no fresh reading is available after wake, it retries after 25 seconds. Disabling a provider hides its summary and pauses readings. Its current window history is retained.
+The forecast is linear and changes when usage accelerates. The app refreshes every 15 minutes, when a provider is enabled, when you choose **Refresh**, and when the Mac wakes. If no fresh reading is available after wake, it retries after 25 seconds. If a refresh fails, the app keeps the last successful reading from the current session, marks it as stale with its timestamp, and prefixes the badge value with a tilde. A detected Codex account change clears the previous account’s reading. Disabling a provider hides its summary and pauses readings. Its current window history is retained.
 
 The daily budget is the share of remaining quota allocated to that day, adjusted for weekends. Usage since local midnight is subtracted from one budget for the whole day. The passage of time alone does not reduce it. A **red outline** indicates that the daily budget has been exceeded. The badge background still shows the forecast through the subscription reset.
 

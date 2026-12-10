@@ -222,7 +222,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.quotaLog.warning("Poll failed: \(provider.rawValue, privacy: .public) \(error, privacy: .public)")
                         self.errors[provider] = error
                         if provider == .codex,
-                           reading.accountKey == nil || reading.accountKey != self.successes[provider]?.accountKey {
+                           error == "account_changed" ||
+                           (reading.accountKey != nil && reading.accountKey != self.successes[provider]?.accountKey) {
                             self.successes[provider] = nil
                         }
                     } else {
@@ -397,8 +398,11 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if quota == .weekly {
                 number = "\(weeklyStale ? "~" : "")\(Int(weekly.used.rounded()))%"
-            } else if !weeklyStale, let remaining = dailyAllowance(provider, window: weekly, reading: reading, now: now)?.normalized {
-                number = dailyPercent(remaining)
+            } else {
+                let referenceTime = weeklyStale ? reading.measuredAt : now
+                if let referenceTime, let remaining = dailyAllowance(provider, window: weekly, reading: reading, now: referenceTime)?.normalized {
+                    number = (weeklyStale ? "~" : "") + dailyPercent(remaining)
+                }
             }
         }
         return Badge(name: provider.name, number: number, pace: pace, mark: mark, quota: quota, dailyExceeded: dailyExceeded)
@@ -556,17 +560,28 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         card.addText(provider.name, prominent: true)
         var weeklyLeft = "—", reset = "—", spendable = "—", dailyLeft = "—", resets = "—"
         var planNote = ""
-        if let reading = successes[provider], !readingIsStale(provider, reading: reading, now: now) {
+        if let reading = successes[provider] {
+            let isStale = stale(provider, now: now)
+            if isStale {
+                if let measuredAt = reading.measuredAt {
+                    let date = formatDate(measuredAt)
+                    card.addText(t("Stale data · Last successful reading: \(date)",
+                                   "Данные устарели · Последний успешный замер: \(date)"), subdued: true)
+                } else {
+                    card.addText(t("Stale data", "Данные устарели"), subdued: true)
+                }
+            }
+            let referenceTime = isStale ? reading.measuredAt ?? now : now
             if let weekly = reading.windows?.first(where: \.isWeekly) {
                 let date = weekly.reset(measuredAt: reading.measuredAt)
-                if date.map({ $0 > now }) ?? true {
+                if date.map({ $0 > referenceTime }) ?? true {
                     weeklyLeft = allowancePercent(100 - weekly.used)
                     if let date { reset = formatDate(date) }
-                    if let daily = dailyAllowance(provider, window: weekly, reading: reading, now: now) {
+                    if let daily = dailyAllowance(provider, window: weekly, reading: reading, now: referenceTime) {
                         spendable = allowancePercent(daily.spendable)
                         if let normalized = daily.normalized { dailyLeft = dailyPercent(normalized) }
                         let plan = allowancePercent(daily.plan)
-                        let weekend = WorkSchedule.isWeekend(Date(timeIntervalSince1970: now), calendar: .current)
+                        let weekend = WorkSchedule.isWeekend(Date(timeIntervalSince1970: referenceTime), calendar: .current)
                         if weekend {
                             let rate = preferences.weekendPercent
                             planNote = t(" · Weekend plan: \(plan) (\(rate)% of weekday rate)",
@@ -578,8 +593,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             if let credits = reading.resetCredits {
-                resets = String(max(0, credits.availableCount - credits.deadlines.filter { $0 <= now }.count))
+                resets = String(max(0, credits.availableCount - credits.deadlines.filter { $0 <= referenceTime }.count))
             }
+        } else if let error = errors[provider] {
+            card.addText(language.failure(error, provider: provider.name), subdued: true)
         }
         card.addText(t("Weekly quota left: \(weeklyLeft) · Resets: \(reset)", "Недельный лимит: осталось \(weeklyLeft) · Сброс: \(reset)"))
         card.addText(t("Can still spend today: \(spendable) of weekly quota", "Сегодня можно потратить ещё: \(spendable) недельного лимита") + planNote)
@@ -587,7 +604,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         card.addText(t("Manual resets banked: \(resets)", "Ручных сбросов в запасе: \(resets)"))
         if let reading = successes[provider], let key = historyKey(provider, reading: reading),
            let weekly = reading.windows?.first(where: \.isWeekly),
-           let reset = weekly.reset(measuredAt: reading.measuredAt), reset > now,
+           let reset = weekly.reset(measuredAt: reading.measuredAt),
            let usage = weeklyUsage[key], abs(usage.reset - reset) <= 60, !usage.points.isEmpty {
             let plan = preferences.workSchedule.weeklyPlan(endingAt: usage.reset, weekendFraction: weekendFraction)
             card.addChart(plan: plan, usage: usage, language: language)
@@ -685,7 +702,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 #if MENU_SMOKE
-@MainActor func wakeSmokeFixture(storage: UserDefaults) -> (NSStatusBarButton, AnyObject) {
+@MainActor func wakeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, AnyObject) {
     MenuBar.wakeSmokeFixture(storage: storage)
 }
 
@@ -703,7 +720,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 extension MenuBar {
-    fileprivate static func wakeSmokeFixture(storage: UserDefaults) -> (NSStatusBarButton, AnyObject) {
+    fileprivate static func wakeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, AnyObject) {
         let calendar = Calendar.current
         let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 10))!.timeIntervalSince1970
         let reset = now + 4 * 86_400
@@ -719,10 +736,11 @@ extension MenuBar {
         preferences.chooseBadgeMode(.daily)
         storage.removeObject(forKey: "workUsageCheckpoint")
         storage.set(true, forKey: Provider.codex.key)
-        delegate.successes[.codex] = Reading(windows: fresh.windows, measuredAt: now - 7200, errorCode: nil, resetCredits: nil, accountKey: nil)
+        delegate.successes[.codex] = fresh
+        delegate.observeWork(.codex, reading: fresh)
         delegate.observeWake()
         delegate.update()
-        return (delegate.status.button!, delegate)
+        return (delegate.menu, delegate.status.button!, delegate)
     }
 
     fileprivate static func smokeFixture(storage: UserDefaults, grokInstalled: Bool, codexInstalled: Bool) -> (NSMenu, AnyObject) {

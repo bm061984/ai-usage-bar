@@ -100,16 +100,24 @@ struct MenuSmoke {
     }
 
     @MainActor private static func checkWakeRecovery(storage: UserDefaults) {
-        let (button, delegate) = wakeSmokeFixture(storage: storage)
+        let (menu, button, delegate) = wakeSmokeFixture(storage: storage)
         defer { withExtendedLifetime(delegate) {} }
-        precondition(button.toolTip?.contains("Daily budget left: —") == true)
+        precondition(button.toolTip?.contains("Daily budget left: 100%") == true)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
         let deadline = Date().addingTimeInterval(3)
+        while button.toolTip?.contains("Daily budget left: ~100%") != true, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(button.toolTip?.contains("Daily budget left: ~100%") == true)
+        let staleLabels = labels(menu.items[0].view!)
+        precondition(staleLabels.contains { $0.hasPrefix("Stale data · Last successful reading:") })
+        precondition(staleLabels.contains { $0.hasPrefix("Weekly quota left: 80%") })
         while button.toolTip?.contains("Daily budget left: 100%") != true, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         precondition(button.toolTip?.contains("Daily budget left: 100%") == true,
                      "Wake must refresh and recover from a transient first poll failure")
+        precondition(!labels(menu.items[0].view!).contains { $0.hasPrefix("Stale data") })
     }
 
     @MainActor private static func checkBadgeModes(storage: UserDefaults) {
@@ -177,7 +185,7 @@ struct MenuSmoke {
         expect("Weekly quota used: 40%")
         select(display().item(withTitle: "Daily only")!)
         show(1_300, nil)
-        expect("Daily budget left: —")
+        expect("Daily budget left: ~-25%")
         let midnight = 15.0 * 3600
         show(midnight - 60, 40)
         expect("Daily budget left: -25%")
