@@ -41,22 +41,33 @@ private struct Reading: Decodable {
     }
 }
 
-private func read(_ provider: Provider) -> Reading {
-    let failure = Reading(windows: nil, measuredAt: nil, errorCode: "read_failed", resetCredits: nil, accountKey: nil)
-    guard let helper = Bundle.main.url(forResource: "usage", withExtension: "py") else { return failure }
+private func runUsageHelper(_ provider: Provider, arguments: [String] = []) -> Data? {
+    guard let helper = Bundle.main.url(forResource: "usage", withExtension: "py") else { return nil }
     let task = Process()
     let pipe = Pipe()
     task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    task.arguments = [helper.path, provider.rawValue]
+    task.arguments = [helper.path, provider.rawValue] + arguments
     task.environment = MenuPreferences().quotaEnvironment(for: provider.rawValue, inherited: ProcessInfo.processInfo.environment)
     task.standardOutput = pipe
     task.standardError = FileHandle.nullDevice
-    do { try task.run() } catch { return failure }
+    do { try task.run() } catch { return nil }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     task.waitUntilExit()
-    guard task.terminationStatus == 0 else { return failure }
-    return (try? JSONDecoder().decode(Reading.self, from: data)) ?? failure
+    return task.terminationStatus == 0 ? data : nil
 }
+
+private func read(_ provider: Provider) -> Reading {
+    if let data = runUsageHelper(provider), let reading = try? JSONDecoder().decode(Reading.self, from: data) {
+        return reading
+    }
+    return Reading(windows: nil, measuredAt: nil, errorCode: "read_failed", resetCredits: nil, accountKey: nil)
+}
+
+private func cliAvailable(_ provider: Provider) -> Bool {
+    runUsageHelper(provider, arguments: ["--check-installed"]) != nil
+}
+
+private let appName = "AI Usage Bar"
 
 private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -71,6 +82,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences: MenuPreferences
     private let clock: () -> TimeInterval
     private let readQuota: (Provider) -> Reading
+    private let checkCLI: (Provider) -> Bool
+    private var availableProviders: Set<Provider> = [.codex]
     private let wakeRetryDelay: TimeInterval
     private lazy var displayEpoch = clock()
     private lazy var language = preferences.language()
@@ -85,11 +98,13 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loginChangeFailed = false
 
     init(preferences: MenuPreferences = MenuPreferences(), clock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 },
-         readQuota: @escaping (Provider) -> Reading = read, wakeRetryDelay: TimeInterval = 25) {
+         readQuota: @escaping (Provider) -> Reading = read, wakeRetryDelay: TimeInterval = 25,
+         checkCLI: @escaping (Provider) -> Bool = cliAvailable) {
         self.preferences = preferences
         self.clock = clock
         self.readQuota = readQuota
         self.wakeRetryDelay = wakeRetryDelay
+        self.checkCLI = checkCLI
         super.init()
     }
 
@@ -108,7 +123,11 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func t(_ en: String, _ ru: String) -> String { language.text(en, ru) }
     private var weekendFraction: Double { Double(preferences.weekendPercent) / 100 }
 
-    private func isOn(_ provider: Provider) -> Bool { preferences.storage.bool(forKey: provider.key) }
+    private func isAvailable(_ provider: Provider) -> Bool { availableProviders.contains(provider) }
+
+    private func isOn(_ provider: Provider) -> Bool {
+        isAvailable(provider) && preferences.storage.bool(forKey: provider.key)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
@@ -120,7 +139,6 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if preferences.shouldRegisterAtFirstLaunch(state) { setLoginItem(true) }
             if state == .enabled || state == .requiresApproval { preferences.recordLoginSetup() }
         }
-        update()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -168,6 +186,11 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        let previouslyAvailable = availableProviders
+        availableProviders = Set(Provider.allCases.filter(checkCLI))
+        for provider in Provider.allCases where !previouslyAvailable.contains(provider) && isOn(provider) {
+            refresh(provider)
+        }
         update()
         trackingMenu = true
     }
@@ -178,6 +201,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refresh() {
+        availableProviders = Set(Provider.allCases.filter(checkCLI))
+        update()
         for provider in Provider.allCases where isOn(provider) { refresh(provider) }
     }
 
@@ -189,6 +214,9 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pending.remove(provider)
+                if reading.errorCode == "cli_missing", !self.checkCLI(provider) {
+                    self.availableProviders.remove(provider)
+                }
                 if self.isOn(provider) {
                     if let error = reading.errorCode {
                         self.quotaLog.warning("Poll failed: \(provider.rawValue, privacy: .public) \(error, privacy: .public)")
@@ -211,13 +239,19 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func refreshAction() { refresh() }
 
     @objc private func toggle(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let provider = Provider(rawValue: id) else { return }
+        guard let id = sender.representedObject as? String, let provider = Provider(rawValue: id),
+              isAvailable(provider) else { return }
         let enable = !isOn(provider)
         preferences.storage.set(enable, forKey: provider.key)
         successes[provider] = nil
         errors[provider] = nil
         if enable { refresh(provider) }
         update()
+    }
+
+    @objc private func showAbout() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: appName])
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
@@ -484,11 +518,16 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.joined(separator: " · ")
         status.button?.image = badgeIcon(badges)
         status.button?.imagePosition = .imageOnly
-        status.button?.setAccessibilityLabel(summary.isEmpty ? "AI Usage Bar" : summary)
-        status.button?.toolTip = summary.isEmpty ? t("AI Usage Bar — choose subscriptions", "AI Usage Bar — выберите подписки") : summary
+        status.button?.setAccessibilityLabel(summary.isEmpty ? appName : summary)
+        status.button?.toolTip = summary.isEmpty ? t("\(appName) — choose subscriptions", "\(appName) — выберите подписки") : summary
         guard !trackingMenu else { return }
         menu.removeAllItems()
-        if selected.isEmpty { info(t("Choose subscriptions in Settings", "Выберите подписки в настройках"), in: menu) }
+        if !isAvailable(.codex) {
+            info(t("Install the Codex CLI to see Codex usage", "Установите Codex CLI, чтобы видеть расход лимита Codex"), in: menu)
+        }
+        if selected.isEmpty && !availableProviders.isEmpty {
+            info(t("Choose subscriptions in Settings", "Выберите подписки в настройках"), in: menu)
+        }
         for provider in selected {
             addCard(overview(provider, now: now), to: menu)
         }
@@ -496,6 +535,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         action(t("Refresh", "Обновить"), selector: #selector(refreshAction), shortcut: "r").isEnabled = !selected.isEmpty
         addSubmenu(t("Settings", "Настройки"), settingsMenu(), to: menu)
         menu.addItem(.separator())
+        _ = action(t("About \(appName)", "О приложении \(appName)"), selector: #selector(showAbout))
         _ = action(t("Quit", "Выйти"), selector: #selector(quit), shortcut: "q")
     }
 
@@ -558,13 +598,13 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func settingsMenu() -> NSMenu {
         let settings = NSMenu()
         settings.autoenablesItems = false
-        info(t("Subscriptions", "Подписки"), in: settings)
-        for provider in Provider.allCases {
+        if !availableProviders.isEmpty { info(t("Subscriptions", "Подписки"), in: settings) }
+        for provider in Provider.allCases where isAvailable(provider) {
             let item = action(provider.name, selector: #selector(toggle(_:)), in: settings)
             item.representedObject = provider.rawValue
             item.state = isOn(provider) ? .on : .off
         }
-        settings.addItem(.separator())
+        if !availableProviders.isEmpty { settings.addItem(.separator()) }
         let languageMenu = NSMenu()
         for choice in InterfaceLanguage.allCases {
             let item = NSMenuItem(title: choice.name, action: #selector(chooseLanguage(_:)), keyEquivalent: "")
@@ -649,8 +689,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     MenuBar.wakeSmokeFixture(storage: storage)
 }
 
-@MainActor func menuSmokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
-    MenuBar.smokeFixture(storage: storage)
+@MainActor func menuSmokeFixture(storage: UserDefaults, grokInstalled: Bool = false, codexInstalled: Bool = true) -> (NSMenu, AnyObject) {
+    MenuBar.smokeFixture(storage: storage, grokInstalled: grokInstalled, codexInstalled: codexInstalled)
 }
 
 @MainActor func badgeSmokeFixture(storage: UserDefaults, openingDay: Int = 23) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?) -> Void) {
@@ -674,7 +714,7 @@ extension MenuBar {
         let delegate = MenuBar(preferences: preferences, clock: { now }, readQuota: { _ in
             attempts += 1
             return attempts == 1 ? Reading(windows: nil, measuredAt: nil, errorCode: "no_data", resetCredits: nil, accountKey: nil) : fresh
-        }, wakeRetryDelay: 0.2)
+        }, wakeRetryDelay: 0.2, checkCLI: { $0 == .codex })
         delegate.language = .en
         preferences.chooseBadgeMode(.daily)
         storage.removeObject(forKey: "workUsageCheckpoint")
@@ -685,8 +725,10 @@ extension MenuBar {
         return (delegate.status.button!, delegate)
     }
 
-    fileprivate static func smokeFixture(storage: UserDefaults) -> (NSMenu, AnyObject) {
+    fileprivate static func smokeFixture(storage: UserDefaults, grokInstalled: Bool, codexInstalled: Bool) -> (NSMenu, AnyObject) {
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage))
+        if grokInstalled { delegate.availableProviders.insert(.grok) }
+        if !codexInstalled { delegate.availableProviders.remove(.codex) }
         delegate.language = .en
         storage.set(true, forKey: Provider.codex.key)
         let now = Date().timeIntervalSince1970

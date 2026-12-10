@@ -267,6 +267,13 @@ def main(provider):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] in ("codex", "grok") and sys.argv[2] == "--check-installed":
+        try:
+            executable(sys.argv[1])
+        except Unavailable:
+            raise SystemExit(1)
+        raise SystemExit(0)
+
     if len(sys.argv) != 2 or sys.argv[1] not in ("codex", "grok"):
         raise SystemExit("usage: usage.py codex|grok")
     main(sys.argv[1])

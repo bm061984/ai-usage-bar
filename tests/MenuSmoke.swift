@@ -7,11 +7,26 @@ struct MenuSmoke {
         let domain = "app.aiusagebar.menu-smoke.\(UUID().uuidString)"
         let storage = UserDefaults(suiteName: domain)!
         defer { storage.removePersistentDomain(forName: domain) }
+        storage.set(true, forKey: "provider.grok")
         let (menu, delegate) = menuSmokeFixture(storage: storage)
         defer { withExtendedLifetime(delegate) {} }
         let root = menu.items.filter { !$0.isSeparatorItem }
-        guard root.count == 4 else { print("Unexpected extra items in the quota menu"); exit(1) }
+        guard root.count == 5 else { print("Unexpected extra items in the quota menu"); exit(1) }
+        precondition(menu.item(withTitle: "About AI Usage Bar")?.action != nil)
+        let (missingMenu, missingDelegate) = menuSmokeFixture(storage: storage, codexInstalled: false)
+        withExtendedLifetime(missingDelegate) {
+            precondition(missingMenu.item(withTitle: "Install the Codex CLI to see Codex usage") != nil)
+            precondition(missingMenu.items.allSatisfy { $0.view == nil })
+        }
         let settings = root[2].submenu!
+        precondition(settings.item(withTitle: "Grok") == nil)
+        precondition(storage.bool(forKey: "provider.grok"))
+        let (installedMenu, installedDelegate) = menuSmokeFixture(storage: storage, grokInstalled: true)
+        withExtendedLifetime(installedDelegate) {
+            precondition(installedMenu.item(withTitle: "Settings")?.submenu?.item(withTitle: "Grok")?.state == .on)
+            precondition(installedMenu.items.compactMap(\.view).contains { labels($0).first == "Grok" })
+        }
+        storage.removeObject(forKey: "provider.grok")
         precondition(labels(root[0].view!) == ["Codex", "Weekly quota left: — · Resets: —",
                                                "Can still spend today: — of weekly quota", "Daily budget left: —", "Manual resets banked: 1"])
         precondition(settings.items.contains(where: { $0.title == "Launch at Login" }))

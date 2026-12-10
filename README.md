@@ -1,75 +1,79 @@
 # AI Usage Bar
 
-Нативное приложение для строки меню macOS: показывает, сколько лимита подписок Codex и Grok уже использовано и когда он сбрасывается. Провайдеры включаются независимо, по умолчанию оба выключены.
+A native macOS menu bar app that shows how much of your Codex and Grok subscription quotas you have used and when they reset. Both providers start disabled and can be enabled independently.
 
-## Запуск
+## Getting started
 
-1. Нужны macOS 13+ и Apple Command Line Tools (`xcode-select --install`, если их ещё нет).
-2. Установите CLI только тех сервисов, которыми хотите пользоваться. Войдите через `codex login` (вариант ChatGPT, не API-ключ) или `grok login`. Само приложение авторизацию не запускает.
-3. В каталоге проекта выполните `make run`: он установит приложение в `~/Applications` и откроет его. При обновлении сначала выйдите из предыдущей версии через меню.
-4. Откройте значок **AI → Настройки** и отметьте нужных провайдеров в разделе «Подписки». Можно включить один или оба; выбор сохранится после перезапуска.
+1. You need macOS 13 or later and Apple Command Line Tools. Run `xcode-select --install` if needed.
+2. Install the CLI for each service you want to use. Sign in with `codex login` using your ChatGPT account or with `grok login`. Sign-in happens in the CLI.
+3. Run `make run` from the project directory to install the app in `~/Applications` and open it. When upgrading, quit the previous version from its menu first.
+4. Open **AI → Settings** and enable your providers under **Subscriptions**. Your selection persists across launches. Grok appears only when the app can find an executable Grok CLI. If the Codex CLI is missing, the main menu shows an installation prompt.
 
-В основном меню по каждому провайдеру четыре строки: остаток недельного лимита и дата его сброса; сколько ещё можно потратить сегодня и какой был план на день (обе цифры — проценты от полного недельного лимита); остаток в процентах от дневной нормы; число ручных сбросов в запасе. В строке плана указано, будний это день или выходной; в выходные также виден настроенный коэффициент относительно будней. `—` означает, что значение неизвестно или доля от нулевой дневной нормы неприменима. Настройки собраны в отдельном подменю.
+The main menu shows four metrics for each provider: weekly quota remaining and its reset time, how much you can still spend today alongside the original daily plan (both as percentages of the full weekly quota), the percentage of today's budget remaining, and the number of banked manual resets. The daily plan identifies weekdays and weekends and shows the configured rate on weekends. A dash (`—`) indicates an unknown value or a percentage that cannot be calculated because the daily budget is zero.
 
-Под сводкой каждой подписки показан накопленный расход в процентах от недельного лимита до сброса. Оранжевый пунктир распределяет 100% по рабочим часам, учитывая выбранную норму на выходные. Синяя линия строится по замерам с момента обновления приложения, сохраняется после перезапуска и начинается заново, когда провайдер сообщает новое время сброса. Над графиком указано время последнего замера. Если между замерами прошло более 45 минут, на линии остаётся разрыв.
+Below each subscription summary, a chart shows cumulative usage as a percentage of the weekly quota. The dashed orange line distributes 100% across scheduled hours using the configured weekend budget. The blue line shows readings collected since upgrading the app. It persists across launches and starts over when the provider reports a new reset time. The most recent reading time appears above the chart. Gaps of more than 45 minutes between readings appear as breaks in the line.
 
-У каждого аккаунта Codex свой недельный график и отсчёт дневного расхода. После смены аккаунта в Codex CLI нажмите **Обновить** или дождитесь автоматического замера. При возврате к прежнему аккаунту его замеры продолжатся, если недельное окно ещё открыто. Приложение использует хеш email и идентификатора аккаунта из отчёта о квоте. Старые замеры без привязки к аккаунту остаются вне графиков. Если App Server не сообщает email или идентификатор, доступны текущие лимиты, а история и остаток дневной нормы скрыты.
+Each Codex account has its own weekly chart and daily usage baseline. After switching accounts in the Codex CLI, choose **Refresh** or wait for the next automatic reading. If you switch back while the weekly window is still open, readings resume from that account's saved history. The app hashes the account email and the account ID from the quota response. Older readings with no account association are omitted from charts. When the App Server omits the email or account ID, the app shows current quota and hides usage history and daily budget remaining.
 
-### Настройки
+### Settings
 
-- **Language / Язык:** English или Русский, без перезапуска. Пока язык не выбран вручную, приложение берёт первый поддерживаемый язык из настроек macOS (запасной — английский).
-- **Launch at Login / Запускать при входе в macOS:** включается при первом запуске установленного приложения. Это запуск после входа пользователя, не до входа. Настройка использует системные объекты входа: если macOS требует подтверждения, в меню появляется ссылка на системные настройки. Отключение сохраняется и не отменяется при следующем запуске. У сборки из `build/` автозапуск недоступен.
-- **Weekend budget / Норма на выходные:** по умолчанию каждый из двух выходных (суббота, воскресенье) весит 30% от буднего дня. Это даёт больше лимита на будни. В меню можно выбрать 0%, 30%, 50% или 100%.
+- **Language:** English or Russian, applied immediately. Until you choose a language, the app uses the first supported language in macOS preferences, with English as the fallback.
+- **Launch at Login:** Enabled on first launch of the installed app. The app uses macOS login items to launch when you sign in. If macOS requires approval, the menu links to System Settings. Turning the setting off persists across launches. Login launch is unavailable in builds run from `build/`.
+- **Weekend budget:** By default, Saturday and Sunday each receive 30% of a weekday's budget, leaving more quota for weekdays. The available rates are 0%, 30%, 50%, and 100%.
 
-Настройки рабочего дня больше не показываются в меню. Для распределения квоты до сброса приложение использует 09:00–22:00 по местному времени либо расписание, сохранённое в прежней версии. Сам расход считается за календарные сутки.
+The app allocates quota through the next reset using 09:00–22:00 local time or the schedule saved by an earlier version. The schedule controls have been removed from the menu. Daily usage is counted by local calendar day.
 
-**Настройки → Отображение в строке меню** меняет число на значке каждого провайдера, но не данные в раскрывающемся меню:
+Under **Settings → Menu bar display**, choose what each provider badge shows. The drop-down menu keeps the same metrics in every mode.
 
-- **Только недельный** (по умолчанию, метка `Н` / `W`) — сколько недельного лимита уже потрачено. Короткое окно его не подменяет. `~` означает предыдущий замер.
-- **Только дневной** (`Д` / `D`) — сколько осталось **от плана на календарный день**, а не от недельного лимита. Отсчёт меняется в местную полночь, ночной расход тоже учитывается. `0%` означает исчерпание плана, `−25%` — расход на четверть больше плана. Нет свежих данных для расчёта или дневная норма равна нулю — `—`.
-- **Чередовать дневной и недельный** — сначала дневной, затем смена каждые 1, 2, 5, 10, 15, 30 или 60 минут (по умолчанию 5). Смена вида не запрашивает новый замер. Режим и интервал сохраняются.
+- **Weekly only** (default, `W` / `Н`) shows the percentage of weekly quota used, even when a short quota window is also available. A tilde (`~`) marks a previous reading.
+- **Daily only** (`D` / `Д`) shows the percentage of the local calendar day's budget remaining. The count resets at local midnight and includes overnight usage. `0%` means the daily budget is exhausted. `−25%` means usage is 25% over budget. A dash (`—`) indicates missing fresh data or a zero daily budget.
+- **Alternate daily and weekly** starts in daily mode and switches every 1, 2, 5, 10, 15, 30, or 60 minutes (default 5). Switching modes uses the existing reading. The mode and interval persist across launches.
 
-Цвет значка по-прежнему учитывает самое рискованное окно провайдера, включая короткое. «Сегодня можно потратить ещё» в меню не уходит в минус; «Остаток дневной нормы» может быть отрицательным.
+The badge color reflects the window most at risk of running out, including short windows. The amount you can still spend today is floored at zero. The percentage of the daily budget remaining can be negative.
 
-Цвет — прогноз при сохранении среднего темпа расхода в текущем окне. Для недельных и более длинных окон прошедшее и оставшееся время взвешивается по локальному календарю: будни — `1`, суббота и воскресенье — доля из настройки, неполный день — пропорционально времени. Для коротких окон используются обычные часы. Оставшийся процент делим на средний расход и сравниваем со временем до сброса в тех же единицах:
+The forecast uses the average usage rate in the current window. For windows of a week or longer, elapsed and remaining time are weighted by the local calendar. Weekdays count as `1`, each weekend day counts at the configured rate, and partial days are prorated. Short windows use ordinary elapsed time. The app divides the remaining quota percentage by the average usage rate and compares the result with the time until reset in the same units.
 
-- **Зелёный** (дневной — бирюзово-зелёный, недельный — травянисто-зелёный): хватит с запасом более 20% от оставшегося времени.
-- **Жёлто-оранжевый** (дневной — золотистый, недельный — оранжевый): хватит, но запас в прогнозе не больше 20%.
-- **Красный** (дневной — бордовый, недельный — красный): при таком темпе лимит закончится до сброса или уже исчерпан.
-- **Серый:** нет свежих данных или не хватает параметров окна для прогноза.
+- **Green** (teal in daily mode, grass green in weekly mode) means quota is projected to last with a margin greater than 20% of the time remaining.
+- **Yellow-orange** (gold in daily mode, orange in weekly mode) means quota is projected to last with a margin of 20% or less.
+- **Red** (burgundy in daily mode, red in weekly mode) means quota is projected to run out before reset or is already exhausted.
+- **Gray** means the app lacks a fresh reading or the window information needed for a forecast.
 
-Цвет маленькой метки у верхнего края знака `%` не зависит от прогноза: **синяя** обозначает дневной режим, **охристая** — недельный. Фон числа обозначает состояние лимита. Если включены оба провайдера, Codex слева, Grok справа; имена видны в меню и подсказке при наведении.
+The small marker at the upper edge of the percent sign is **blue** in daily mode and **ochre** in weekly mode. The background behind the number shows the forecast. When both providers are enabled, Codex appears on the left and Grok on the right. Their names appear in the menu and tooltip.
 
-Это линейный прогноз, не гарантия: резкий рост расхода меняет его. Обновление — каждые 15 минут, при включении провайдера, по кнопке «Обновить» и сразу после выхода Mac из сна. Если после пробуждения свежего замера нет, приложение повторяет попытку через 25 секунд. Выключение провайдера скрывает его сводку и приостанавливает замеры. История текущего окна сохраняется.
+The forecast is linear and changes when usage accelerates. The app refreshes every 15 minutes, when a provider is enabled, when you choose **Refresh**, and when the Mac wakes. If no fresh reading is available after wake, it retries after 25 seconds. Disabling a provider hides its summary and pauses readings. Its current window history is retained.
 
-Дневная норма — доля оставшегося лимита на этот день с учётом выходных. Из единой нормы вычитается расход за местные календарные сутки; сама смена времени внутри дня остаток не уменьшает. **Красная рамка** означает превышение дневной нормы; цвет фона по-прежнему показывает прогноз до сброса подписки.
+The daily budget is the share of remaining quota allocated to that day, adjusted for weekends. Usage since local midnight is subtracted from one budget for the whole day. The passage of time alone does not reduce it. A **red outline** indicates that the daily budget has been exceeded. The badge background still shows the forecast through the subscription reset.
 
-Расписание определяет только распределение нормы по дням до сброса, а не часы учёта расхода. Например, если сброс в четверг в 02:00, а работа начинается в 09:00, уходящее окно не выделяет четвергу дневную норму. Если сброс приходится на середину рабочего дня, учитывается только его часть до сброса. Потратить по плану можно не больше фактического остатка окна.
+The schedule allocates the budget across days until reset. Usage counts at any hour. For example, if quota resets at 02:00 on Thursday and the schedule starts at 09:00, the outgoing window allocates no budget to Thursday. If a reset falls in the middle of the scheduled day, only the time before reset counts toward the allocation. The amount you can still spend today is capped at the quota remaining in the window.
 
-Провайдер сообщает накопленный расход, а не точное время трат. Если два замера по обе стороны полуночи в том же окне разделяют не более 20 минут, их разница относится к новым суткам. После более долгого перерыва отсчёт начинается с первого доступного замера. Если поменять расписание или сбросить лимит подписки, следующий замер начнёт новый отсчёт. Короткие окна не меняют числа в меню.
+Providers report cumulative usage. If two readings straddle local midnight in the same window and are at most 20 minutes apart, the increase is assigned to the new day. After a longer gap, the first available reading becomes the baseline. Changing the schedule or resetting the quota also starts a new baseline at the next reading. The four menu metrics use the weekly window.
 
-**Ручной сброс Codex** — число сбросов в запасе из `rateLimitResetCredits`, за вычетом сбросов с известным истёкшим сроком. Это не число сбросов, которые можно прямо сейчас применить ([правила OpenAI](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)). Приложение ничего не списывает, не покупает и не сбрасывает. Grok CLI не сообщает запас ручных сбросов, поэтому в этой строке `—`, не `0`.
+**Codex manual resets** shows the balance reported by `rateLimitResetCredits` after excluding credits with a known expiry in the past. Check OpenAI's rules for when a banked credit can be used. The app only displays the balance. Grok CLI does not report banked manual resets, so the menu shows a dash (`—`). [OpenAI reset rules](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)
 
-## Источники данных
+## Data sources
 
-- **Codex:** [App Server](https://developers.openai.com/codex/app-server), локальный JSON-RPC `account/read` и `account/rateLimits/read`. Берётся основной лимит Codex, без отдельных модельных корзин; число окон зависит от ответа сервиса.
-- **Grok:** официальный Grok Build CLI, локальная команда `/usage`. В версии 1.0.89 команда `grok usage --json` на этой установке не возвращает лимит; адаптер ожидает известный пункт `/usage` в терминальном интерфейсе и считывает недельный лимит и текст времени сброса. Если интерфейс меняется, источник может показать ошибку — проценты не угадываются.
+- **Codex** uses local JSON-RPC calls to `account/read` and `account/rateLimits/read`. The app uses the primary Codex quota. The number of windows depends on the response. [Codex App Server](https://developers.openai.com/codex/app-server)
+- **Grok** uses the official Grok Build CLI. In the tested installation of version 1.0.89, `grok usage --json` returned no quota data. The adapter runs `/usage` in the terminal interface and reads the weekly limit and reset text. Changes to that output may make the reading unavailable.
 
-Приложение хранит настройки, контрольную запись рабочего дня на окно и замеры последнего недельного окна каждой подписки локально в `UserDefaults`. Состояние автозапуска хранится в системных объектах входа. Приложение не читает файлы авторизации, не копирует токены, не пишет вывод CLI в логи и не отправляет запросы модели. Запросы лимитов делает CLI со своей активной сессией; конфигурация сети остаётся системной. Если CLI лежит вне стандартных каталогов, для автозапуска он должен быть доступен через `PATH` графической сессии.
+The app stores settings, the daily budget checkpoint for each window, and readings from the most recent weekly window for each subscription in local `UserDefaults`. macOS manages login item state. The signed-in CLIs query quotas through the system's network settings by default. AI Usage Bar leaves credential handling to the CLIs, discards their raw output after parsing, and makes no model requests. If a CLI is installed outside the standard directories and you use Launch at Login, make sure it is on the graphical session's `PATH`.
 
-## Проверка и разработка
+## Testing and development
 
-Маршрут запроса лимитов можно задать отдельно для каждой подписки. Например, чтобы Codex использовал запущенный резерв Netbar, а Grok подключался напрямую:
+You can set the network route for each provider independently. This example routes Codex through a local HTTP proxy and connects Grok directly.
 
 ```bash
 defaults write app.aiusagebar.macos networkRoute.codex -string http://127.0.0.1:12087
 defaults write app.aiusagebar.macos networkRoute.grok -string direct
 ```
 
-Для возврата к наследуемым настройкам сети удалите соответствующий ключ через `defaults delete app.aiusagebar.macos networkRoute.codex` или `networkRoute.grok`. Эти параметры применяются только к дочерним процессам проверки лимитов.
+To restore inherited network settings, run `defaults delete app.aiusagebar.macos networkRoute.codex` or `defaults delete app.aiusagebar.macos networkRoute.grok`. These settings apply only to the quota-check subprocesses.
 
-- `make test` — локальные проверки парсеров, бюджета, настроек и структуры меню; smoke вызывает действия выбора языка и отключения подписки через AppKit на изолированных данных, без запросов в сеть.
-- `/usr/bin/python3 usage.py codex` и `/usr/bin/python3 usage.py grok` — проверка живых источников отдельно от UI. Печатают окна лимита, сведения о запасе сбросов (если источник их отдаёт), время замера или код ошибки.
-- `make build` — собрать `build/AI Usage Bar.app`, локально подписанный ad hoc.
-- Для ручной проверки: включите один провайдер, дождитесь замера, затем включите второй. Выключите первый: его строка сразу исчезнет; второй продолжит обновляться. Перезапустите приложение и проверьте, что остался только второй.
-- Переключите язык через `Settings → Language → Русский` и `Настройки → Язык → English`: даты, прогноз и пункты меню должны меняться сразу. Сверьте автозапуск в подменю «Настройки» с «Системные настройки → Основные → Объекты входа и расширения».
+- `make test` runs local checks for parsers, budgets, preferences, and menu structure. The AppKit smoke tests exercise language selection and subscription toggles with isolated data and no network calls.
+- `/usr/bin/python3 usage.py codex` and `/usr/bin/python3 usage.py grok` query live data without the UI. They print quota windows, manual reset credits when available, and the reading time or an error code.
+- `make build` creates an ad hoc signed app at `build/AI Usage Bar.app`.
+- To check provider toggles, enable one provider, wait for a reading, and then enable the other. Disable the first and confirm that its summary disappears immediately while the second continues to refresh. Restart the app and confirm that only the second provider is enabled.
+- Switch languages using `Settings → Language → Русский` and `Настройки → Язык → English`. Dates, forecasts, and menu items should update immediately. Compare the app's Launch at Login setting with **System Settings → General → Login Items & Extensions**.
+
+## Porting
+
+See the [Windows porting guide](docs/windows-port.md) for the architecture, provider integration, and acceptance checks.
