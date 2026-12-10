@@ -49,20 +49,55 @@ struct WorkSchedule: Codable, Equatable {
 
     func weeklyPlan(endingAt reset: TimeInterval, weekendFraction: Double,
                     calendar: Calendar = .current) -> [QuotaPoint] {
-        let start = reset - WeeklyUsage.duration
+        quotaPlan(from: reset - WeeklyUsage.duration, to: reset, startingUsed: 0,
+                  weekendFraction: weekendFraction, calendar: calendar)
+    }
+
+    func quotaPlan(from start: TimeInterval, to reset: TimeInterval, startingUsed: Double,
+                   weekendFraction: Double, calendar: Calendar = .current) -> [QuotaPoint] {
         let segments = workSegments(from: start, to: reset, weekendFraction: weekendFraction, calendar: calendar)
         let total = segments.reduce(0) { $0 + $1.weight }
         guard total > 0 else { return [] }
-        var plan = [QuotaPoint(at: start, used: 0)]
-        var cumulative = 0.0
+        var plan = [QuotaPoint(at: start, used: startingUsed)]
+        let quotaPerWeight = (100 - startingUsed) / total
+        var used = startingUsed
         for segment in segments {
-            plan.append(QuotaPoint(at: segment.start, used: cumulative / total * 100))
-            cumulative += segment.weight
-            plan.append(QuotaPoint(at: segment.end, used: cumulative / total * 100))
+            plan.append(QuotaPoint(at: segment.start, used: used))
+            used = min(100, used + segment.weight * quotaPerWeight)
+            plan.append(QuotaPoint(at: segment.end, used: used))
         }
         plan.append(QuotaPoint(at: reset, used: 100))
         return plan
     }
+}
+
+struct ManualResetWeek: Codable {
+    let accountKey: String
+    let startedAt: TimeInterval
+    let initialReset: TimeInterval
+    let initialUsed: Double
+
+    var midpoint: TimeInterval { startedAt + WeeklyUsage.duration / 2 }
+    var endsAt: TimeInterval { startedAt + WeeklyUsage.duration }
+
+    func plan(for account: String?, reset: TimeInterval, now: TimeInterval) -> ResetQuotaPlan? {
+        guard account == accountKey, now >= startedAt, now < endsAt else { return nil }
+        if abs(reset - initialReset) <= 60 {
+            return ResetQuotaPlan(start: startedAt, deadline: min(midpoint, reset), startingUsed: initialUsed, expectsManualReset: midpoint < reset)
+        }
+        let start = max(startedAt, reset - WeeklyUsage.duration)
+        if abs(start - initialReset) <= 60, start < midpoint {
+            return ResetQuotaPlan(start: start, deadline: midpoint, startingUsed: 0, expectsManualReset: true)
+        }
+        return ResetQuotaPlan(start: start, deadline: min(endsAt, reset), startingUsed: 0, expectsManualReset: false)
+    }
+}
+
+struct ResetQuotaPlan {
+    let start: TimeInterval
+    let deadline: TimeInterval
+    let startingUsed: Double
+    let expectsManualReset: Bool
 }
 
 struct WorkSample {

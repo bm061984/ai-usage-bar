@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add separate one-week quota plans for Codex and Grok with a manual reset target after 3.5 days.
+
 - Extend the default quota planning hours to 09:00–22:00 local time.
 
 - Keep separate weekly graphs and daily budget checkpoints for Codex accounts.

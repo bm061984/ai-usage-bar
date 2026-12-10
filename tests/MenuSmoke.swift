@@ -50,9 +50,45 @@ struct MenuSmoke {
         checkBadgeModes(storage: storage)
         checkWeekendPlan(storage: storage)
         checkAccountHistory()
+        checkManualResetWeek()
         checkBadgePalettes()
         checkWakeRecovery(storage: storage)
         print("Menu smoke passed")
+    }
+
+    @MainActor private static func checkManualResetWeek() {
+        let domain = "app.aiusagebar.reset-week-smoke.\(UUID().uuidString)"
+        let storage = UserDefaults(suiteName: domain)!
+        defer { storage.removePersistentDomain(forName: domain) }
+        let preferences = MenuPreferences(storage: storage)
+        preferences.chooseWeekendPercent(100)
+        let (menu, _, show) = accountSmokeFixture(storage: storage)
+        func option() -> NSMenuItem {
+            menu.item(withTitle: "Settings")!.submenu!.item(withTitle: "Codex manual-reset plan (one week)")!
+        }
+        show(0, 20, "first")
+        let standardBudget = labels(menu.items[0].view!)[2]
+        precondition(option().isEnabled)
+        let item = option()
+        precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
+        precondition(option().state == .on)
+        let accelerated = labels(menu.items[0].view!)
+        precondition(accelerated.contains { $0.hasPrefix("Manual reset target:") })
+        precondition(accelerated[3] != standardBudget)
+        show(60, 20, "other")
+        precondition(!labels(menu.items[0].view!).contains { $0.hasPrefix("Manual reset target:") })
+        show(WeeklyUsage.duration, nil, nil)
+        precondition(option().state == .off && preferences[manualResetWeek: "codex"] == nil)
+        storage.set(false, forKey: "provider.codex")
+        let (grokMenu, _, showGrok) = grokResetSmokeFixture(storage: storage)
+        showGrok(0, 20, nil)
+        let grokOption = grokMenu.item(withTitle: "Settings")!.submenu!.item(withTitle: "Grok manual-reset plan (one week)")!
+        precondition(grokOption.isEnabled)
+        precondition(NSApp.sendAction(grokOption.action!, to: grokOption.target, from: grokOption))
+        precondition(preferences[manualResetWeek: "grok"] != nil && preferences[manualResetWeek: "codex"] == nil)
+        precondition(labels(grokMenu.items[0].view!).contains { $0.hasPrefix("Manual reset target:") })
+        showGrok(WeeklyUsage.duration, nil, nil)
+        precondition(preferences[manualResetWeek: "grok"] == nil)
     }
 
     @MainActor private static func checkAccountHistory() {

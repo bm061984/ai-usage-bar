@@ -319,10 +319,49 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func resetPlan(_ provider: Provider, window: Reading.Window, reading: Reading,
+                           now: TimeInterval) -> ResetQuotaPlan? {
+        guard window.isWeekly, let reset = window.reset(measuredAt: reading.measuredAt) else { return nil }
+        return preferences[manualResetWeek: provider.rawValue]?.plan(for: resetPlanIdentity(provider, reading: reading),
+                                                                     reset: reset, now: now)
+    }
+
+    private func resetPlanIdentity(_ provider: Provider, reading: Reading) -> String? {
+        provider == .codex ? reading.accountKey : provider.rawValue
+    }
+
+    private func resetWeekCandidate(_ provider: Provider, now: TimeInterval) -> ManualResetWeek? {
+        guard isOn(provider), let reading = successes[provider], !readingIsStale(provider, reading: reading, now: now),
+              let account = resetPlanIdentity(provider, reading: reading), let weekly = reading.windows?.first(where: \.isWeekly),
+              let reset = weekly.reset(measuredAt: reading.measuredAt), reset > now else { return nil }
+        return ManualResetWeek(accountKey: account, startedAt: now, initialReset: reset, initialUsed: weekly.used)
+    }
+
+    @objc private func toggleManualResetWeek(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let provider = Provider(rawValue: id) else { return }
+        let now = clock()
+        if let week = preferences[manualResetWeek: id], now < week.endsAt {
+            preferences[manualResetWeek: id] = nil
+        } else {
+            preferences[manualResetWeek: id] = resetWeekCandidate(provider, now: now)
+        }
+        update()
+    }
+
     private func workProgress(_ provider: Provider, window: Reading.Window, reading: Reading, now: TimeInterval) -> WorkProgress? {
-        guard let key = historyKey(provider, reading: reading), let sample = workSample(window, reading) else { return nil }
-        return workLedger.progress("\(key).\(window.kind)", sample: sample, now: now,
-                                   schedule: preferences.workSchedule, weekendFraction: weekendFraction)
+        guard let key = historyKey(provider, reading: reading), let sample = workSample(window, reading),
+              let progress = workLedger.progress("\(key).\(window.kind)", sample: sample, now: now,
+                                                schedule: preferences.workSchedule, weekendFraction: weekendFraction) else { return nil }
+        guard let plan = resetPlan(provider, window: window, reading: reading, now: now) else { return progress }
+        guard now < plan.deadline else { return nil }
+        let dayStart = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        let baseline = dayStart <= plan.start ? max(plan.startingUsed, sample.used - progress.dayUsed) : sample.used - progress.dayUsed
+        let start = max(dayStart, plan.start)
+        guard let limit = preferences.workSchedule.budgetToday(used: baseline, reset: plan.deadline,
+                                                               duration: sample.duration, from: start,
+                                                               weekendFraction: weekendFraction) else { return nil }
+        return WorkProgress(baselineAt: max(plan.start, progress.baselineAt), dayUsed: max(0, sample.used - baseline),
+                            dayLimit: limit, windowRemaining: progress.windowRemaining)
     }
 
     @objc private func toggleLoginItem() {
@@ -381,7 +420,19 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let isStale = stale(provider, now: now)
         let choices = windows.map {
-            (window: $0, pace: isStale ? .unknown : $0.pace(measuredAt: reading.measuredAt, now: now, weekendFraction: weekendFraction))
+            let plan = resetPlan(provider, window: $0, reading: reading, now: now)
+            let pace: Pace
+            if isStale {
+                pace = .unknown
+            } else if let plan {
+                let used = plan.startingUsed == 100 ? 100 : max(0, ($0.used - plan.startingUsed) / (100 - plan.startingUsed) * 100)
+                pace = Pace.estimate(used: used, reset: $0.reset(measuredAt: reading.measuredAt), duration: $0.duration,
+                                     now: now, weekendFraction: weekendFraction,
+                                     planningStart: plan.start, planningDeadline: plan.deadline)
+            } else {
+                pace = $0.pace(measuredAt: reading.measuredAt, now: now, weekendFraction: weekendFraction)
+            }
+            return (window: $0, pace: pace)
         }
         let chosen = choices.max { a, b in
             a.pace == b.pace ? a.window.used < b.window.used : a.pace.rawValue < b.pace.rawValue
@@ -425,8 +476,11 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let calendar = Calendar.current
         let midnight = calendar.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
         guard let sample = workSample(window, reading), sample.at < midnight else { return nil }
-        let dayStart = max(midnight, sample.reset - sample.duration)
-        guard let plan = schedule.budgetToday(used: sample.used, reset: sample.reset, duration: sample.duration,
+        let target = resetPlan(provider, window: window, reading: reading, now: now)
+        let deadline = target?.deadline ?? sample.reset
+        guard now < deadline else { return nil }
+        let dayStart = max(midnight, target?.start ?? sample.reset - sample.duration)
+        guard let plan = schedule.budgetToday(used: sample.used, reset: deadline, duration: sample.duration,
                                               from: dayStart, weekendFraction: weekendFraction, calendar: calendar) else { return nil }
         return (plan, plan > 0 ? 100 : nil, plan)
     }
@@ -513,6 +567,11 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func update() {
         let selected = Provider.allCases.filter(isOn)
         let now = clock()
+        for provider in Provider.allCases {
+            if let week = preferences[manualResetWeek: provider.rawValue], now >= week.endsAt {
+                preferences[manualResetWeek: provider.rawValue] = nil
+            }
+        }
         let quota = preferences.badgeQuota(elapsed: now - displayEpoch)
         let metric = quota == .daily ? t("Daily budget left", "Остаток дневной нормы") : t("Weekly quota used", "Расход недельного лимита")
         let badges = selected.map { badge($0, quota: quota, now: now) }
@@ -574,6 +633,18 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let referenceTime = isStale ? reading.measuredAt ?? now : now
             if let weekly = reading.windows?.first(where: \.isWeekly) {
                 let date = weekly.reset(measuredAt: reading.measuredAt)
+                if let plan = resetPlan(provider, window: weekly, reading: reading, now: now) {
+                    let date = formatDate(plan.deadline)
+                    let label: String
+                    if !plan.expectsManualReset {
+                        label = t("Quota plan through: \(date)", "План расхода до: \(date)")
+                    } else if now >= plan.deadline {
+                        label = t("Reset target passed: \(date)", "Цель сброса прошла: \(date)")
+                    } else {
+                        label = t("Manual reset target: \(date)", "Цель ручного сброса: \(date)")
+                    }
+                    card.addText(label, subdued: true)
+                }
                 if date.map({ $0 > referenceTime }) ?? true {
                     weeklyLeft = allowancePercent(100 - weekly.used)
                     if let date { reset = formatDate(date) }
@@ -606,7 +677,14 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let weekly = reading.windows?.first(where: \.isWeekly),
            let reset = weekly.reset(measuredAt: reading.measuredAt),
            let usage = weeklyUsage[key], abs(usage.reset - reset) <= 60, !usage.points.isEmpty {
-            let plan = preferences.workSchedule.weeklyPlan(endingAt: usage.reset, weekendFraction: weekendFraction)
+            let schedule = preferences.workSchedule
+            let plan: [QuotaPoint]
+            if let target = resetPlan(provider, window: weekly, reading: reading, now: now) {
+                plan = schedule.quotaPlan(from: target.start, to: target.deadline, startingUsed: target.startingUsed,
+                                          weekendFraction: weekendFraction)
+            } else {
+                plan = schedule.weeklyPlan(endingAt: usage.reset, weekendFraction: weekendFraction)
+            }
             card.addChart(plan: plan, usage: usage, language: language)
         }
         return card
@@ -620,6 +698,18 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = action(provider.name, selector: #selector(toggle(_:)), in: settings)
             item.representedObject = provider.rawValue
             item.state = isOn(provider) ? .on : .off
+        }
+        for provider in Provider.allCases where isAvailable(provider) {
+            let item = action(t("\(provider.name) manual-reset plan (one week)", "План ручного сброса \(provider.name) (на неделю)"),
+                              selector: #selector(toggleManualResetWeek(_:)), in: settings)
+            item.representedObject = provider.rawValue
+            if let week = preferences[manualResetWeek: provider.rawValue] {
+                item.state = .on
+                let date = formatDate(week.endsAt)
+                info(t("\(provider.name) plan ends: \(date)", "План \(provider.name) действует до: \(date)"), in: settings)
+            } else {
+                item.isEnabled = resetWeekCandidate(provider, now: clock()) != nil
+            }
         }
         if !availableProviders.isEmpty { settings.addItem(.separator()) }
         let languageMenu = NSMenu()
@@ -719,6 +809,10 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     MenuBar.badgeSmokeFixture(storage: storage, openingDay: 23)
 }
 
+@MainActor func grokResetSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?, String?) -> Void) {
+    MenuBar.badgeSmokeFixture(storage: storage, openingDay: 23, provider: .grok)
+}
+
 extension MenuBar {
     fileprivate static func wakeSmokeFixture(storage: UserDefaults) -> (NSMenu, NSStatusBarButton, AnyObject) {
         let calendar = Calendar.current
@@ -758,14 +852,15 @@ extension MenuBar {
         return (delegate.menu, delegate)
     }
 
-    fileprivate static func badgeSmokeFixture(storage: UserDefaults, openingDay: Int) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?, String?) -> Void) {
+    fileprivate static func badgeSmokeFixture(storage: UserDefaults, openingDay: Int, provider: Provider = .codex) -> (NSMenu, NSStatusBarButton, (TimeInterval, Double?, String?) -> Void) {
         let calendar = Calendar.current
         let opening = calendar.date(from: DateComponents(year: 2026, month: 11, day: openingDay, hour: 9))!
         let reset = calendar.date(byAdding: .day, value: 5, to: calendar.startOfDay(for: opening))!.timeIntervalSince1970
         var now = opening.timeIntervalSince1970
         let delegate = MenuBar(preferences: MenuPreferences(storage: storage), clock: { now })
         delegate.language = .en
-        storage.set(true, forKey: Provider.codex.key)
+        delegate.availableProviders.insert(provider)
+        storage.set(true, forKey: provider.key)
         return (delegate.menu, delegate.status.button!, { elapsed, used, accountKey in
             now = opening.timeIntervalSince1970 + elapsed
             if let used {
@@ -773,8 +868,8 @@ extension MenuBar {
                     .init(kind: "primary", used: 65, resetEpoch: now + 3600, resetText: nil, durationMins: 300),
                     .init(kind: "secondary", used: used, resetEpoch: reset, resetText: nil, durationMins: 10080),
                 ], measuredAt: now, errorCode: nil, resetCredits: nil, accountKey: accountKey)
-                delegate.successes[.codex] = reading
-                delegate.observeWork(.codex, reading: reading)
+                delegate.successes[provider] = reading
+                delegate.observeWork(provider, reading: reading)
             }
             delegate.update()
         })

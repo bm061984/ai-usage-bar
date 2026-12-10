@@ -9,6 +9,24 @@ struct WorkdaySmoke {
         let start = midnight.addingTimeInterval(9 * 3600).timeIntervalSince1970
         let schedule = WorkSchedule(startHour: 9, hours: 10)
         let reset = midnight.timeIntervalSince1970 + 7 * 86_400
+        let mode = ManualResetWeek(accountKey: "account", startedAt: start, initialReset: reset, initialUsed: 20)
+        let initial = mode.plan(for: "account", reset: reset, now: start)!
+        precondition(initial.deadline == start + 84 * 3600 && initial.startingUsed == 20 && initial.expectsManualReset)
+        precondition(mode.plan(for: "other", reset: reset, now: start) == nil)
+        let resetAfterManualReset = initial.deadline + WeeklyUsage.duration
+        let afterReset = mode.plan(for: "account", reset: resetAfterManualReset, now: initial.deadline)!
+        precondition(afterReset.start == initial.deadline && afterReset.deadline == mode.endsAt && !afterReset.expectsManualReset)
+        precondition(mode.plan(for: "account", reset: resetAfterManualReset, now: mode.endsAt) == nil)
+        let accelerated = schedule.quotaPlan(from: initial.start, to: initial.deadline, startingUsed: initial.startingUsed,
+                                             weekendFraction: 1, calendar: calendar)
+        precondition(accelerated.first?.used == 20 && accelerated.last?.used == 100)
+        precondition(accelerated.last?.at == initial.deadline)
+        precondition(zip(accelerated, accelerated.dropFirst()).allSatisfy { $0.used <= $1.used })
+        let scheduledReset = start + 24 * 3600
+        let lateStart = ManualResetWeek(accountKey: "account", startedAt: start, initialReset: scheduledReset, initialUsed: 30)
+        precondition(lateStart.plan(for: "account", reset: scheduledReset, now: start)?.deadline == scheduledReset)
+        let afterScheduled = lateStart.plan(for: "account", reset: scheduledReset + WeeklyUsage.duration, now: scheduledReset)!
+        precondition(afterScheduled.deadline == lateStart.midpoint && afterScheduled.expectsManualReset)
         let plan = schedule.weeklyPlan(endingAt: reset, weekendFraction: 0.3, calendar: calendar)
         precondition(plan.first?.used == 0 && plan.last?.used == 100)
         let fridayEnd = start + 4 * 86_400 + 10 * 3600

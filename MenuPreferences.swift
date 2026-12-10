@@ -87,6 +87,20 @@ struct MenuPreferences {
     }
 
 
+    subscript(manualResetWeek provider: String) -> ManualResetWeek? {
+        get {
+            guard let data = storage.data(forKey: resetWeekKey(provider)) else { return nil }
+            return try? JSONDecoder().decode(ManualResetWeek.self, from: data)
+        }
+        nonmutating set {
+            storage.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: resetWeekKey(provider))
+        }
+    }
+
+    private func resetWeekKey(_ provider: String) -> String {
+        provider == "codex" ? "manualResetWeek" : "manualResetWeek.\(provider)"
+    }
+
     func workLedger() -> WorkLedger {
         guard let data = storage.data(forKey: "workUsageCheckpoint") else { return WorkLedger() }
         return (try? JSONDecoder().decode(WorkLedger.self, from: data)) ?? WorkLedger()

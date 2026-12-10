@@ -4,16 +4,19 @@ enum Pace: Int {
     case unknown, safe, close, risk
 
     static func estimate(used: Double, reset: TimeInterval?, duration: TimeInterval?, now: TimeInterval,
-                         weekendFraction: Double = 1, calendar: Calendar = .current) -> Pace {
+                         weekendFraction: Double = 1, calendar: Calendar = .current,
+                         planningStart: TimeInterval? = nil, planningDeadline: TimeInterval? = nil) -> Pace {
         guard (0...100).contains(used), let reset, let duration, duration.isFinite, duration > 0,
               (0...1).contains(weekendFraction), reset > now, reset - now <= duration + 60 else { return .unknown }
         if used >= 100 { return .risk }
+        let deadline = planningDeadline ?? reset
+        if deadline <= now { return .risk }
         if used == 0 { return .safe }
-        let start = min(now, reset - duration)
+        let start = min(now, planningStart ?? reset - duration)
         let elapsed = usesDailyBudget(duration)
             ? weightedDays(from: start, to: now, weekendFraction: weekendFraction, calendar: calendar) : now - start
         let left = usesDailyBudget(duration)
-            ? weightedDays(from: now, to: reset, weekendFraction: weekendFraction, calendar: calendar) : reset - now
+            ? weightedDays(from: now, to: deadline, weekendFraction: weekendFraction, calendar: calendar) : deadline - now
         if left == 0 { return .safe }
         guard elapsed > 0 else { return .unknown }
         let runway = elapsed * (100 - used) / used
