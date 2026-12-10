@@ -39,7 +39,7 @@ The current helper emits one JSON object. Preserve these meanings even if the Wi
 
 1. **Codex proof of concept.** Verify CLI discovery, App Server account and quota responses, and process cleanup on a Windows machine. Exercise the missing CLI, signed-out CLI, and signed-in CLI cases.
 2. **Codex tray release candidate.** Add the notification-area icon, overview, Settings, Refresh, About, and Quit. Show the Codex installation prompt when its CLI is missing. Both providers default to disabled. Refresh every 15 minutes and on resume, with a delayed retry for missing or stale data. Keep at most one poll per provider in flight.
-3. **Quota parity.** Port daily and weekly badge modes, account-scoped history, weekend weighting, chart gaps, and calendar-day rollover. Add English and Russian UI, opt-out sign-in startup, and install/upgrade verification.
+3. **Quota parity.** Port daily and weekly badge modes, account-scoped history, weekend weighting, continuous chart lines, and calendar-day rollover. Add English and Russian UI, opt-out sign-in startup, and install/upgrade verification.
 4. **Grok.** Add the verified Windows adapter and reuse the normalized readings. Hide Grok from Settings, the overview, and the tray when the CLI is absent. Preserve the user's enabled preference so it can take effect again after installation.
 
 ## Acceptance checks
@@ -50,5 +50,5 @@ Use [parser tests](../tests/test_usage.py), [forecast fixtures](../tests/PaceSmo
 - Confirm that a stalled or malformed provider response leaves the tray responsive and cleans up the child process. Verify refresh, resume, launch at sign-in, and clean quit under the same Windows account.
 - Switch between two Codex accounts with the same weekly reset time. Check that their charts and daily baselines remain separate and that an unidentified reading exposes neither account's history.
 - Compare Windows outputs with the Mac fixtures at local midnight, around a DST change, on weekends, and with a reset during scheduled hours. Keep daily budget remaining distinct from spendable weekly share. The former can be negative, and the latter is floored at zero.
-- Compare chart and tray behavior for stale readings, gaps longer than 45 minutes, weekly reset, and both providers enabled. Verify layout and legibility at typical Windows display scaling settings.
+- Compare chart and tray behavior for stale readings, long pauses between readings, weekly reset, and both providers enabled. Verify layout and legibility at typical Windows display scaling settings.
 - Install and upgrade on a clean profile. Check that preferences and history survive the upgrade, About shows the packaged version, and launching from the installer or sign-in exposes the same provider availability as a normal tray launch.

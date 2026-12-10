@@ -131,9 +131,9 @@ private final class WeeklyUsageChart: NSView {
                     y: plot.minY + plot.height * point.used / 100)
         }
 
+        NSColor.labelColor.withAlphaComponent(0.34).setStroke()
         for value in [0.0, 50.0, 100.0] {
             let y = position(QuotaPoint(at: start, used: value)).y
-            NSColor.separatorColor.setStroke()
             NSBezierPath.strokeLine(from: NSPoint(x: plot.minX, y: y), to: NSPoint(x: plot.maxX, y: y))
             let label = "\(Int(value))%" as NSString
             label.draw(at: NSPoint(x: plot.minX - label.size(withAttributes: labelStyle).width - 4, y: y - 6),
@@ -144,6 +144,7 @@ private final class WeeklyUsageChart: NSView {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: language == .ru ? "ru_RU" : "en_US")
         formatter.setLocalizedDateFormatFromTemplate("Md")
+        NSColor.labelColor.withAlphaComponent(0.26).setStroke()
         var tick = calendar.startOfDay(for: Date(timeIntervalSince1970: start))
         while tick.timeIntervalSince1970 < usage.reset,
               let next = calendar.date(byAdding: .day, value: 1, to: tick) {
@@ -151,7 +152,6 @@ private final class WeeklyUsageChart: NSView {
             let label = formatter.string(from: tick) as NSString
             let halfWidth = label.size(withAttributes: labelStyle).width / 2
             if (plot.minX...plot.maxX).contains(x) {
-                NSColor.separatorColor.setStroke()
                 NSBezierPath.strokeLine(from: NSPoint(x: x, y: plot.minY), to: NSPoint(x: x, y: plot.maxY))
                 label.draw(at: NSPoint(x: x - halfWidth, y: 3), withAttributes: labelStyle)
             }
@@ -164,25 +164,23 @@ private final class WeeklyUsageChart: NSView {
             for point in plan.dropFirst() { planPath.line(to: position(point)) }
         }
         planPath.lineWidth = 1.6
-        planPath.setLineDash([4, 3], count: 2, phase: 0)
         planColor.setStroke()
         planPath.stroke()
 
         let actualPath = NSBezierPath()
         actualPath.lineWidth = 2
         actualPath.lineJoinStyle = .round
-        for (index, point) in usage.points.enumerated() {
-            if index == 0 || point.at - usage.points[index - 1].at > 45 * 60 {
-                actualPath.move(to: position(point))
-                let dot = position(point)
+        if let first = usage.points.first {
+            let origin = position(first)
+            actualPath.move(to: origin)
+            for point in usage.points.dropFirst() { actualPath.line(to: position(point)) }
+            actualColor.setStroke()
+            actualPath.stroke()
+            if usage.points.count == 1 {
                 actualColor.setFill()
-                NSBezierPath(ovalIn: NSRect(x: dot.x - 1.8, y: dot.y - 1.8, width: 3.6, height: 3.6)).fill()
-            } else {
-                actualPath.line(to: position(point))
+                NSBezierPath(ovalIn: NSRect(x: origin.x - 1.8, y: origin.y - 1.8, width: 3.6, height: 3.6)).fill()
             }
         }
-        actualColor.setStroke()
-        actualPath.stroke()
 
         for (title, color, x) in [(language.text("Actual", "Факт"), actualColor, plot.minX),
                                   (language.text("Plan", "План"), planColor, plot.minX + 64)] {
