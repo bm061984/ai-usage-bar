@@ -17,6 +17,8 @@ Each Codex account has its own weekly chart and daily usage baseline. After swit
 
 ### Settings
 
+**Settings → Quota connection → Codex / Grok** selects the quota subprocess route independently for each provider: **System route**, **Direct**, or **Custom proxy…** (an HTTP/HTTPS proxy URL without credentials). Changes persist and request a fresh reading for enabled providers. A reading already in progress on the old route is discarded and retried. These settings affect quota checks only.
+
 - **Language:** English or Russian, applied immediately. Until you choose a language, the app uses the first supported language in macOS preferences, with English as the fallback.
 - **Launch at Login:** Enabled on first launch of the installed app. The app uses macOS login items to launch when you sign in. If macOS requires approval, the menu links to System Settings. Turning the setting off persists across launches. Login launch is unavailable in builds run from `build/`.
 - **Weekend budget:** By default, Saturday and Sunday each receive 30% of a weekday's budget, leaving more quota for weekdays. The available rates are 0%, 30%, 50%, and 100%.
@@ -79,3 +81,11 @@ To restore inherited network settings, run `defaults delete app.aiusagebar.macos
 ## Porting
 
 See the [Windows porting guide](docs/windows-port.md) for the architecture, provider integration, and acceptance checks.
+
+### Local Codex route check (2026-12-22)
+
+On this Mac, Codex quota reads succeed with `networkRoute.codex = direct`.
+The previous explicit `http://127.0.0.1:12087` route returned `no_data`, as did
+`:1188` during the same check. Only quota subprocesses use this setting;
+Codex Desktop and Netbar routes are separate. Before changing it, compare
+`usage.py codex` with explicit proxy variables and with those variables removed.

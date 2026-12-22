@@ -12,8 +12,30 @@ enum BadgeMode: String, CaseIterable {
 struct MenuPreferences {
     var storage: UserDefaults = .standard
 
+    func networkRoute(for provider: String) -> String {
+        storage.string(forKey: "networkRoute.\(provider)") ?? "system"
+    }
+
+    @discardableResult
+    func chooseNetworkRoute(_ value: String, for provider: String) -> Bool {
+        let route = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if route == "system" {
+            storage.removeObject(forKey: "networkRoute.\(provider)")
+        } else if route == "direct" {
+            storage.set(route, forKey: "networkRoute.\(provider)")
+        } else {
+            guard let url = URLComponents(string: route),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+                  url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil,
+                  url.port.map({ (1...65535).contains($0) }) ?? true else { return false }
+            storage.set(route, forKey: "networkRoute.\(provider)")
+        }
+        return true
+    }
+
     func quotaEnvironment(for provider: String, inherited: [String: String]) -> [String: String] {
-        guard let route = storage.string(forKey: "networkRoute.\(provider)"), !route.isEmpty else { return inherited }
+        guard let route = storage.string(forKey: "networkRoute.\(provider)"), !route.isEmpty, route != "system" else { return inherited }
         var environment = inherited
         let proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
         for key in proxyKeys {

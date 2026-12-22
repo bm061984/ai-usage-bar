@@ -19,6 +19,13 @@ struct MenuSmoke {
             precondition(missingMenu.items.allSatisfy { $0.view == nil })
         }
         let settings = root[2].submenu!
+        let routes = settings.item(withTitle: "Quota connection")!.submenu!
+        for provider in ["Codex", "Grok"] {
+            let options = routes.item(withTitle: provider)!.submenu!
+            precondition(options.item(withTitle: "System route")?.state == .on)
+            precondition(options.item(withTitle: "Direct")?.action != nil)
+            precondition(options.item(withTitle: "Custom proxy…")?.action != nil)
+        }
         precondition(settings.item(withTitle: "Grok") == nil)
         precondition(storage.bool(forKey: "provider.grok"))
         let (installedMenu, installedDelegate) = menuSmokeFixture(storage: storage, grokInstalled: true)

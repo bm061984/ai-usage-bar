@@ -75,6 +75,7 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var successes: [Provider: Reading] = [:]
     private var errors: [Provider: String] = [:]
     private var pending: Set<Provider> = []
+    private var routeRevision: [Provider: Int] = [:]
     private var timer: Timer?
     private var displayTimer: Timer?
     private var wakeRetry: DispatchWorkItem?
@@ -209,11 +210,16 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh(_ provider: Provider) {
         guard pending.insert(provider).inserted else { return }
         update()
+        let revision = routeRevision[provider, default: 0]
         DispatchQueue.global(qos: .utility).async { [readQuota] in
             let reading = readQuota(provider)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pending.remove(provider)
+                guard self.routeRevision[provider, default: 0] == revision else {
+                    if self.isOn(provider) { self.refresh(provider) }
+                    return
+                }
                 if reading.errorCode == "cli_missing", !self.checkCLI(provider) {
                     self.availableProviders.remove(provider)
                 }
@@ -247,6 +253,38 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         successes[provider] = nil
         errors[provider] = nil
         if enable { refresh(provider) }
+        update()
+    }
+
+    @objc private func chooseNetworkRoute(_ sender: NSMenuItem) {
+        guard let values = sender.representedObject as? [String], values.count == 2,
+              let provider = Provider(rawValue: values[0]) else { return }
+        var route = values[1]
+        if route == "custom" {
+            let alert = NSAlert()
+            alert.messageText = t("\(provider.name) quota proxy", "Прокси квот \(provider.name)")
+            alert.informativeText = t("HTTP or HTTPS proxy URL, without credentials.", "Адрес HTTP- или HTTPS-прокси без логина и пароля.")
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+            let current = preferences.networkRoute(for: provider.rawValue)
+            input.stringValue = ["system", "direct"].contains(current) ? "" : current
+            input.placeholderString = "http://127.0.0.1:8080"
+            alert.accessoryView = input
+            alert.addButton(withTitle: t("Save", "Сохранить"))
+            alert.addButton(withTitle: t("Cancel", "Отмена"))
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            route = input.stringValue
+        }
+        guard preferences.chooseNetworkRoute(route, for: provider.rawValue) else {
+            let alert = NSAlert()
+            alert.messageText = t("Invalid proxy URL", "Некорректный адрес прокси")
+            alert.informativeText = t("Enter an HTTP or HTTPS proxy URL without credentials, query, or fragment.",
+                                      "Введите HTTP- или HTTPS-адрес прокси без логина, пароля и параметров запроса.")
+            alert.runModal()
+            return
+        }
+        routeRevision[provider, default: 0] += 1
+        if isOn(provider) { refresh(provider) }
         update()
     }
 
@@ -712,6 +750,22 @@ private final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if !availableProviders.isEmpty { settings.addItem(.separator()) }
+        let routesMenu = NSMenu()
+        for provider in Provider.allCases {
+            let choices = NSMenu()
+            let current = preferences.networkRoute(for: provider.rawValue)
+            for (value, title) in [("system", t("System route", "Системный маршрут")),
+                                   ("direct", t("Direct", "Напрямую")),
+                                   ("custom", t("Custom proxy…", "Свой прокси…"))] {
+                let item = action(title, selector: #selector(chooseNetworkRoute(_:)), in: choices)
+                item.representedObject = [provider.rawValue, value]
+                item.state = (current == value || (value == "custom" && !["system", "direct"].contains(current))) ? .on : .off
+            }
+            if !["system", "direct"].contains(current) { info(current, in: choices) }
+            addSubmenu(provider.name, choices, to: routesMenu)
+        }
+        addSubmenu(t("Quota connection", "Подключение для квот"), routesMenu, to: settings)
+
         let languageMenu = NSMenu()
         for choice in InterfaceLanguage.allCases {
             let item = NSMenuItem(title: choice.name, action: #selector(chooseLanguage(_:)), keyEquivalent: "")
